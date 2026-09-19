@@ -16,19 +16,30 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Username and password are required' });
     }
 
+    const cleanUsername = username.trim().toLowerCase();
+    console.log(`[Auth] Login attempt for username: '${cleanUsername}'`);
+
     const [user] = await db
       .select()
       .from(users)
-      .where(eq(users.username, username.trim().toLowerCase()));
+      .where(eq(users.username, cleanUsername));
 
-    if (!user || !user.active) {
+    if (!user) {
+      console.log(`[Auth] User '${cleanUsername}' not found in database.`);
+      return res.status(401).json({ error: 'Invalid username or password' });
+    }
+
+    if (!user.active) {
+      console.log(`[Auth] User '${cleanUsername}' is inactive.`);
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) {
+      console.log(`[Auth] Password mismatch for user '${cleanUsername}'.`);
       return res.status(401).json({ error: 'Invalid username or password' });
     }
+    console.log(`[Auth] User '${cleanUsername}' authenticated successfully as ${user.role}.`);
 
     const token = generateToken(user);
     const userProfile = {
