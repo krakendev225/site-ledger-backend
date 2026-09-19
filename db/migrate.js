@@ -188,22 +188,25 @@ export async function runMigration() {
 
   // Seed default admin and manager users if table is empty
   console.log("Ensuring default bootstrap users exist...");
-  const adminUser = process.env.ADMIN_USERNAME || 'admin';
+  const adminUser = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
   const adminPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
-  const managerUser = process.env.MANAGER_USERNAME || 'boss';
+  const managerUser = (process.env.MANAGER_USERNAME || 'boss').trim().toLowerCase();
   const managerPass = process.env.MANAGER_INITIAL_PASSWORD || 'boss123';
 
   const adminHash = await bcrypt.hash(adminPass, 10);
   const managerHash = await bcrypt.hash(managerPass, 10);
 
+  // Delete any old/stale records for these usernames or IDs
+  await client.query(
+    `DELETE FROM users WHERE username IN ($1, $2) OR id IN ('usr-admin-01', 'usr-boss-01')`,
+    [adminUser, managerUser]
+  );
+
   await client.query(
     `INSERT INTO users (id, username, password_hash, name, role, active) VALUES 
      ('usr-admin-01', $1, $2, 'System Administrator', 'admin', true),
-     ('usr-boss-01', $3, $4, 'Chaudhry Executive (Owner)', 'manager', true)
-     ON CONFLICT (username) DO UPDATE SET 
-       password_hash = EXCLUDED.password_hash,
-       active = true`,
-    [adminUser.toLowerCase(), adminHash, managerUser.toLowerCase(), managerHash]
+     ('usr-boss-01', $3, $4, 'Chaudhry Executive (Owner)', 'manager', true)`,
+    [adminUser, adminHash, managerUser, managerHash]
   );
   console.log(`Guaranteed default admin user '${adminUser}' and manager user '${managerUser}'.`);
 
