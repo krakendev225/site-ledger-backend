@@ -1,7 +1,7 @@
 import express from 'express';
 import { db } from '../db/index.js';
 import { sites, suppliers, expenses, payments, siteDocuments } from '../db/schema.js';
-import { SEED_SITES, SEED_ACCOUNTS, SEED_EXPENSES, SEED_PAYMENTS, SEED_SITE_DOCUMENTS } from '../../src/data/seedData.js';
+import { SEED_SITES, SEED_ACCOUNTS, SEED_EXPENSES, SEED_PAYMENTS, SEED_SITE_DOCUMENTS } from '../db/seedData.js';
 
 const router = express.Router();
 
