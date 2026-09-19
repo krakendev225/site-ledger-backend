@@ -129,13 +129,29 @@ export async function runMigration() {
       title TEXT NOT NULL,
       category TEXT,
       file_name TEXT,
-      docType TEXT,
+      doc_type TEXT,
       file_size TEXT,
       reference_no TEXT,
       date_added DATE,
       notes TEXT,
       created_at TIMESTAMPTZ DEFAULT now()
     );
+
+    DO $$ 
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='site_documents' AND column_name='doctype'
+      ) THEN
+        ALTER TABLE site_documents RENAME COLUMN doctype TO doc_type;
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='site_documents' AND column_name='docType'
+      ) THEN
+        ALTER TABLE site_documents RENAME COLUMN "docType" TO doc_type;
+      END IF;
+    END $$;
 
     -- Corrected aggregation views with CTEs to avoid Cartesian Fan-Out
     CREATE OR REPLACE VIEW v_site_summary AS
