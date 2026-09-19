@@ -12,6 +12,7 @@ import paymentsRouter from './routes/payments.js';
 import reportsRouter from './routes/reports.js';
 import resetRouter from './routes/reset.js';
 import { extractUserMiddleware } from './middleware/auth.js';
+import { runMigration } from './db/migrate.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +40,16 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server listening on http://localhost:${PORT}`);
-});
+async function startServer() {
+  try {
+    await runMigration();
+  } catch (err) {
+    console.error('Migration startup notice:', err.message);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

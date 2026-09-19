@@ -10,10 +10,9 @@ const __dirname = path.dirname(__filename);
 
 dotenv.config({ path: path.join(__dirname, '../.env') });
 
-const dbUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/site_ledger';
-
-async function runMigration() {
+export async function runMigration() {
   console.log('--- Starting PostgreSQL Migration ---');
+  const dbUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/site_ledger';
   
   const urlObj = new URL(dbUrl);
   const targetDbName = urlObj.pathname.replace('/', '') || 'site_ledger';
@@ -212,7 +211,9 @@ async function runMigration() {
   await client.end();
 }
 
-runMigration().catch(err => {
-  console.error('Migration failed:', err);
-  process.exit(1);
-});
+if (process.argv[1] && process.argv[1].replace(/\\/g, '/').endsWith('db/migrate.js')) {
+  runMigration().catch(err => {
+    console.error('Migration failed:', err);
+    process.exit(1);
+  });
+}
