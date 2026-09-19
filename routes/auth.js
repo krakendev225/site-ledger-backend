@@ -34,9 +34,17 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
-    const isValid = await bcrypt.compare(password, user.passwordHash);
+    const storedHash = user.passwordHash || user.password_hash;
+    console.log(`[Auth] User '${cleanUsername}' found. Hash present? ${!!storedHash}. keys: ${Object.keys(user).join(', ')}`);
+    
+    if (!storedHash) {
+      console.log(`[Auth] No password hash present on user object for '${cleanUsername}'.`);
+      return res.status(401).json({ error: 'Invalid username or password' });
+    }
+
+    const isValid = await bcrypt.compare(password, storedHash);
     if (!isValid) {
-      console.log(`[Auth] Password mismatch for user '${cleanUsername}'.`);
+      console.log(`[Auth] Password mismatch for user '${cleanUsername}'. Recv len: ${password ? password.length : 0}, stored hash prefix: ${storedHash.substring(0, 10)}`);
       return res.status(401).json({ error: 'Invalid username or password' });
     }
     console.log(`[Auth] User '${cleanUsername}' authenticated successfully as ${user.role}.`);

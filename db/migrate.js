@@ -189,9 +189,9 @@ export async function runMigration() {
   // Seed default admin and manager users if table is empty
   console.log("Ensuring default bootstrap users exist...");
   const adminUser = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
-  const adminPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
+  const adminPass = (process.env.ADMIN_INITIAL_PASSWORD || 'admin123').trim();
   const managerUser = (process.env.MANAGER_USERNAME || 'boss').trim().toLowerCase();
-  const managerPass = process.env.MANAGER_INITIAL_PASSWORD || 'boss123';
+  const managerPass = (process.env.MANAGER_INITIAL_PASSWORD || 'boss123').trim();
 
   const adminHash = await bcrypt.hash(adminPass, 10);
   const managerHash = await bcrypt.hash(managerPass, 10);
@@ -208,7 +208,7 @@ export async function runMigration() {
      ('usr-boss-01', $3, $4, 'Chaudhry Executive (Owner)', 'manager', true)`,
     [adminUser, adminHash, managerUser, managerHash]
   );
-  console.log(`Guaranteed default admin user '${adminUser}' and manager user '${managerUser}'.`);
+  console.log(`Guaranteed default admin user '${adminUser}' (pass len: ${adminPass.length}) and manager user '${managerUser}' (pass len: ${managerPass.length}).`);
 
   console.log('--- Migration completed successfully! ---');
   await client.end();
