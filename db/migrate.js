@@ -187,25 +187,25 @@ export async function runMigration() {
   await client.query(migrationSql);
 
   // Seed default admin and manager users if table is empty
-  const userCheck = await client.query("SELECT COUNT(*) FROM users");
-  if (parseInt(userCheck.rows[0].count, 10) === 0) {
-    console.log("Seeding default bootstrap users...");
-    const adminUser = process.env.ADMIN_USERNAME || 'admin';
-    const adminPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
-    const managerUser = process.env.MANAGER_USERNAME || 'boss';
-    const managerPass = process.env.MANAGER_INITIAL_PASSWORD || 'boss123';
+  console.log("Ensuring default bootstrap users exist...");
+  const adminUser = process.env.ADMIN_USERNAME || 'admin';
+  const adminPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
+  const managerUser = process.env.MANAGER_USERNAME || 'boss';
+  const managerPass = process.env.MANAGER_INITIAL_PASSWORD || 'boss123';
 
-    const adminHash = await bcrypt.hash(adminPass, 10);
-    const managerHash = await bcrypt.hash(managerPass, 10);
+  const adminHash = await bcrypt.hash(adminPass, 10);
+  const managerHash = await bcrypt.hash(managerPass, 10);
 
-    await client.query(
-      `INSERT INTO users (id, username, password_hash, name, role, active) VALUES 
-       ('usr-admin-01', $1, $2, 'System Administrator', 'admin', true),
-       ('usr-boss-01', $3, $4, 'Chaudhry Executive (Owner)', 'manager', true)`,
-      [adminUser.toLowerCase(), adminHash, managerUser.toLowerCase(), managerHash]
-    );
-    console.log(`Created default admin user '${adminUser}' and manager user '${managerUser}'.`);
-  }
+  await client.query(
+    `INSERT INTO users (id, username, password_hash, name, role, active) VALUES 
+     ('usr-admin-01', $1, $2, 'System Administrator', 'admin', true),
+     ('usr-boss-01', $3, $4, 'Chaudhry Executive (Owner)', 'manager', true)
+     ON CONFLICT (username) DO UPDATE SET 
+       password_hash = EXCLUDED.password_hash,
+       active = true`,
+    [adminUser.toLowerCase(), adminHash, managerUser.toLowerCase(), managerHash]
+  );
+  console.log(`Guaranteed default admin user '${adminUser}' and manager user '${managerUser}'.`);
 
   console.log('--- Migration completed successfully! ---');
   await client.end();
