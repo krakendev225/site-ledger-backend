@@ -1,7 +1,7 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { payments, sites, suppliers, expenses } from '../db/schema.js';
-import { eq, desc } from 'drizzle-orm';
+import { payments, sites, suppliers, expenses, paymentAllocations } from '../db/schema.js';
+import { eq, desc, inArray } from 'drizzle-orm';
 import { requireAdmin } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
 
@@ -15,6 +15,8 @@ router.get('/', async (req, res) => {
     const allPayments = await db.select().from(payments).orderBy(desc(payments.date));
     const allSuppliers = await db.select().from(suppliers);
     const allSites = await db.select().from(sites);
+    const allAllocations = await db.select().from(paymentAllocations);
+    const allExpenses = await db.select().from(expenses);
 
     let filtered = allPayments;
 
@@ -38,16 +40,37 @@ router.get('/', async (req, res) => {
     }
 
     const result = filtered.map(p => {
-      const acc = allSuppliers.find(a => a.id === p.supplierId);
+      const acc = p.supplierId ? allSuppliers.find(a => a.id === p.supplierId) : null;
       const site = allSites.find(s => s.id === p.siteId);
+      const exp = p.expenseId ? allExpenses.find(e => e.id === p.expenseId) : null;
+      const pAllocations = allAllocations.filter(a => a.paymentId === p.id);
+
+      const clearedBills = pAllocations.map(a => {
+        const allocExp = allExpenses.find(e => e.id === a.expenseId);
+        return {
+          expenseId: a.expenseId,
+          billNo: allocExp ? (allocExp.billNo || `EXP-${allocExp.id.slice(-4)}`) : a.expenseId,
+          category: allocExp ? allocExp.category : '',
+          amount: Number(a.amount)
+        };
+      });
+
+      let partyName = 'Direct Clearance';
+      if (acc) {
+        partyName = acc.name;
+      } else if (exp) {
+        partyName = exp.party || 'Site Vendor';
+      }
+
       return {
         ...p,
-        accountId: p.supplierId,
+        accountId: p.supplierId || null,
         date: String(p.date).split('T')[0],
         amount: Number(p.amount),
-        partyName: acc ? acc.name : 'Unknown Party',
-        partyCategory: acc ? acc.category : '',
-        siteName: site ? site.name : '—'
+        partyName,
+        partyCategory: acc ? acc.category : (exp ? exp.category : ''),
+        siteName: site ? site.name : '—',
+        clearedBills
       };
     });
 
@@ -72,31 +95,196 @@ router.post('/', requireAdmin, async (req, res) => {
       expenseId,
       isAdvance,
       remarks,
-      category
+      category,
+      allocations = []
     } = req.body;
 
-    const finalSupplierId = accountId || supplierId;
-    if (!finalSupplierId) {
-      return res.status(400).json({ error: 'Validation Error: accountId / supplierId is required for recording payment.' });
-    }
-    if (!amount || Number(amount) <= 0) {
+    const numAmount = Number(amount);
+    if (!numAmount || numAmount <= 0) {
       return res.status(400).json({ error: 'Validation Error: Payment amount must be greater than zero.' });
     }
 
-    const newPayment = await db.transaction(async (tx) => {
-      let finalCategory = category || null;
-      if (!finalCategory && expenseId) {
-        const [exp] = await tx.select().from(expenses).where(eq(expenses.id, expenseId));
-        if (exp) finalCategory = exp.category;
+    const finalSupplierId = accountId || supplierId || null;
+    const targetExpenseId = expenseId || (allocations.length === 1 && !finalSupplierId ? allocations[0].expenseId : null);
+
+    // Validate combination: must either be Direct Site Clearance (expenseId) OR Khata Payment (supplierId)
+    if (!finalSupplierId && !targetExpenseId) {
+      return res.status(400).json({ error: 'Validation Error: Payment must specify either an expenseId (for direct Site clearance) or a supplierId (for Khata payment).' });
+    }
+
+    // ================= WORKFLOW A: DIRECT SITE EXPENSE CLEARANCE =================
+    if (!finalSupplierId && targetExpenseId) {
+      const result = await db.transaction(async (tx) => {
+        const [targetExpense] = await tx.select().from(expenses).where(eq(expenses.id, targetExpenseId));
+        if (!targetExpense) {
+          throw new Error(`Validation Error: Target expense '${targetExpenseId}' does not exist.`);
+        }
+
+        if (siteId && siteId !== targetExpense.siteId) {
+          throw new Error(`Validation Error: Payment siteId '${siteId}' does not match expense siteId '${targetExpense.siteId}'.`);
+        }
+
+        // Calculate current paid amount specifically for this direct expense clearance (supplierId IS NULL)
+        const existingPayments = await tx.select().from(payments).where(eq(payments.expenseId, targetExpenseId));
+        const currentPaid = existingPayments
+          .filter(p => p.supplierId === null)
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+        const billAmount = Number(targetExpense.amount) || 0;
+        const currentPending = Math.max(0, billAmount - currentPaid);
+
+        if (currentPending <= 0.01) {
+          throw new Error(`Validation Error: Expense '${targetExpense.billNo || targetExpense.id}' is already fully paid.`);
+        }
+        if (numAmount > currentPending + 0.01) {
+          throw new Error(`Validation Error: Payment amount (Rs. ${numAmount}) cannot exceed the remaining pending amount (Rs. ${currentPending}).`);
+        }
+
+        const paymentId = req.body.id || `pay-${Date.now()}`;
+        const finalSiteId = siteId || targetExpense.siteId;
+
+        // Insert payment with supplier_id = NULL, expense_id = targetExpense.id
+        const [insertedPayment] = await tx.insert(payments).values({
+          id: paymentId,
+          supplierId: null,
+          siteId: finalSiteId,
+          expenseId: targetExpense.id,
+          date: date || new Date().toISOString().split('T')[0],
+          amount: String(numAmount),
+          paymentMethod: paymentMethod || 'cash',
+          referenceNo: referenceNo || '',
+          category: targetExpense.category,
+          isAdvance: false,
+          remarks: remarks || `Clearance payment against expense ${targetExpense.id}`
+        }).returning();
+
+        return insertedPayment;
+      });
+
+      await logAudit({
+        req,
+        action: 'CLEAR_SITE_EXPENSE_PAYMENT',
+        entity: 'payment',
+        entityId: result.id,
+        details: {
+          expenseId: targetExpenseId,
+          siteId: result.siteId,
+          amount: numAmount,
+          paymentMethod
+        }
+      });
+
+      return res.status(201).json({
+        ...result,
+        accountId: null,
+        date: String(result.date).split('T')[0],
+        amount: Number(result.amount),
+        allocations: []
+      });
+    }
+
+    // ================= WORKFLOW B: KHATA SUPPLIER PAYMENT =================
+    const [supplier] = await db.select().from(suppliers).where(eq(suppliers.id, finalSupplierId));
+    if (!supplier) {
+      return res.status(400).json({ error: `Validation Error: Supplier '${finalSupplierId}' does not exist.` });
+    }
+
+    let finalAllocations = allocations;
+    if ((!finalAllocations || finalAllocations.length === 0) && expenseId) {
+      finalAllocations = [{ expenseId, amount: numAmount }];
+    }
+
+    if (!finalAllocations || finalAllocations.length === 0) {
+      return res.status(400).json({ error: 'Validation Error: Every Khata supplier payment must be associated with at least one bill allocation.' });
+    }
+
+    const totalAllocated = finalAllocations.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+    if (Math.abs(totalAllocated - numAmount) > 0.01) {
+      return res.status(400).json({ error: `Validation Error: Total allocated amount (Rs. ${totalAllocated}) must equal payment amount (Rs. ${numAmount}).` });
+    }
+
+    const expIdSet = new Set();
+    for (const alloc of finalAllocations) {
+      if (!alloc.expenseId) {
+        return res.status(400).json({ error: 'Validation Error: Invalid expense allocation without expenseId.' });
+      }
+      if (Number(alloc.amount) <= 0) {
+        return res.status(400).json({ error: 'Validation Error: Allocation amount must be greater than zero.' });
+      }
+      if (expIdSet.has(alloc.expenseId)) {
+        return res.status(400).json({ error: 'Validation Error: Duplicate expense allocations are not allowed in a single payment.' });
+      }
+      expIdSet.add(alloc.expenseId);
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const targetExpenseIds = Array.from(expIdSet);
+      const targetExpenses = await tx.select().from(expenses).where(inArray(expenses.id, targetExpenseIds));
+
+      if (targetExpenses.length !== targetExpenseIds.length) {
+        throw new Error('Validation Error: One or more referenced bills/expenses do not exist.');
       }
 
-      const [inserted] = await tx.insert(payments).values({
-        id: req.body.id || `pay-${Date.now()}`,
+      for (const exp of targetExpenses) {
+        if (exp.supplierId !== finalSupplierId) {
+          throw new Error(`Validation Error: Cannot allocate payment to bill '${exp.billNo || exp.id}' belonging to a different supplier.`);
+        }
+      }
+
+      const existingAllocations = await tx.select().from(paymentAllocations).where(inArray(paymentAllocations.expenseId, targetExpenseIds));
+      const existingPayments = await tx.select().from(payments).where(eq(payments.supplierId, finalSupplierId));
+      const allocatedPaymentIds = new Set((await tx.select().from(paymentAllocations)).map(a => a.paymentId));
+
+      let partialCount = 0;
+
+      for (const alloc of finalAllocations) {
+        const exp = targetExpenses.find(e => e.id === alloc.expenseId);
+        const billAmount = Number(exp.amount) || 0;
+
+        const alreadyAllocated = existingAllocations
+          .filter(a => a.expenseId === exp.id)
+          .reduce((sum, a) => sum + Number(a.amount || 0), 0);
+
+        const legacyPaid = existingPayments
+          .filter(p => p.expenseId === exp.id && !allocatedPaymentIds.has(p.id))
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+        const alreadyPaid = alreadyAllocated + legacyPaid;
+        const remainingAmount = Math.max(0, billAmount - alreadyPaid);
+        const allocAmount = Number(alloc.amount);
+
+        if (remainingAmount <= 0.01) {
+          throw new Error(`Validation Error: Bill '${exp.billNo || exp.id}' is already fully paid.`);
+        }
+        if (allocAmount > remainingAmount + 0.01) {
+          throw new Error(`Validation Error: Allocation amount (Rs. ${allocAmount}) exceeds remaining bill balance (Rs. ${remainingAmount}) for bill '${exp.billNo || exp.id}'.`);
+        }
+
+        if (allocAmount < remainingAmount - 0.01) {
+          partialCount++;
+        }
+      }
+
+      if (finalAllocations.length > 1 && partialCount > 0) {
+        throw new Error('Validation Error: Partial payment allocation across multiple bills is not supported. A payment may fully clear multiple bills or partially clear ONE selected bill.');
+      }
+
+      const paymentId = req.body.id || `pay-${Date.now()}`;
+      let finalCategory = category || null;
+      let finalSiteId = siteId || null;
+
+      if (targetExpenses.length > 0) {
+        if (!finalCategory) finalCategory = targetExpenses[0].category;
+        if (!finalSiteId) finalSiteId = targetExpenses[0].siteId;
+      }
+
+      const [insertedPayment] = await tx.insert(payments).values({
+        id: paymentId,
         supplierId: finalSupplierId,
-        siteId: siteId || null,
-        expenseId: expenseId || null,
+        siteId: finalSiteId,
+        expenseId: targetExpenses.length === 1 ? targetExpenses[0].id : null,
         date: date || new Date().toISOString().split('T')[0],
-        amount: String(amount),
+        amount: String(numAmount),
         paymentMethod: paymentMethod || 'cash',
         referenceNo: referenceNo || '',
         category: finalCategory,
@@ -104,24 +292,49 @@ router.post('/', requireAdmin, async (req, res) => {
         remarks: remarks || ''
       }).returning();
 
-      return inserted;
+      const createdAllocations = [];
+      for (let i = 0; i < finalAllocations.length; i++) {
+        const alloc = finalAllocations[i];
+        const [insertedAlloc] = await tx.insert(paymentAllocations).values({
+          id: `alloc-${Date.now()}-${i}`,
+          paymentId: insertedPayment.id,
+          expenseId: alloc.expenseId,
+          amount: String(alloc.amount)
+        }).returning();
+        createdAllocations.push(insertedAlloc);
+      }
+
+      return {
+        payment: insertedPayment,
+        allocations: createdAllocations
+      };
     });
 
     await logAudit({
       req,
       action: 'RECORD_PAYMENT',
       entity: 'payment',
-      entityId: newPayment.id,
-      details: { supplierId: finalSupplierId, siteId: siteId || null, amount, paymentMethod }
+      entityId: result.payment.id,
+      details: {
+        supplierId: finalSupplierId,
+        siteId: result.payment.siteId,
+        amount: numAmount,
+        paymentMethod,
+        allocations: result.allocations.map(a => ({ expenseId: a.expenseId, amount: Number(a.amount) }))
+      }
     });
 
     res.status(201).json({
-      ...newPayment,
-      accountId: newPayment.supplierId,
-      date: String(newPayment.date).split('T')[0],
-      amount: Number(newPayment.amount)
+      ...result.payment,
+      accountId: result.payment.supplierId,
+      date: String(result.payment.date).split('T')[0],
+      amount: Number(result.payment.amount),
+      allocations: result.allocations.map(a => ({ expenseId: a.expenseId, amount: Number(a.amount) }))
     });
   } catch (err) {
+    if (err.message && err.message.startsWith('Validation Error:')) {
+      return res.status(400).json({ error: err.message });
+    }
     console.error('Error in POST /api/payments:', err);
     res.status(500).json({ error: err.message });
   }

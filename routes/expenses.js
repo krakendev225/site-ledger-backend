@@ -113,6 +113,8 @@ router.post('/', requireAdmin, async (req, res) => {
     const {
       siteId,
       accountId,
+      party,
+      partyVendor,
       date,
       category,
       particulars,
@@ -123,7 +125,7 @@ router.post('/', requireAdmin, async (req, res) => {
       vehicleNo,
       quantity,
       unit,
-      stage,
+      unitRate,
       attachment,
       document,
       notes,
@@ -133,32 +135,60 @@ router.post('/', requireAdmin, async (req, res) => {
     if (!siteId) {
       return res.status(400).json({ error: 'Validation Error: siteId is required for every expense.' });
     }
-    if (!amount || Number(amount) <= 0) {
-      return res.status(400).json({ error: 'Validation Error: Amount must be greater than zero.' });
+
+    const hasQty = quantity !== undefined && quantity !== null && String(quantity).trim() !== '';
+    const hasRate = unitRate !== undefined && unitRate !== null && String(unitRate).trim() !== '';
+
+    let finalAmount = 0;
+    let finalQtyStr = '';
+    let finalUnitRateStr = null;
+
+    if (hasQty || hasRate) {
+      // Case A or Case C
+      if (!hasQty || !hasRate) {
+        return res.status(400).json({ error: 'Validation Error: Both Quantity and Unit Rate are required for granular expense entry.' });
+      }
+      const numQty = Number(quantity);
+      const numRate = Number(unitRate);
+      if (isNaN(numQty) || numQty <= 0) {
+        return res.status(400).json({ error: 'Validation Error: Quantity must be greater than zero.' });
+      }
+      if (isNaN(numRate) || numRate <= 0) {
+        return res.status(400).json({ error: 'Validation Error: Unit Rate must be greater than zero.' });
+      }
+      finalAmount = numQty * numRate;
+      finalQtyStr = String(quantity).trim();
+      finalUnitRateStr = String(numRate);
+    } else {
+      // Case B — Lump-sum expense
+      const numAmt = Number(amount);
+      if (!numAmt || numAmt <= 0) {
+        return res.status(400).json({ error: 'Validation Error: Amount must be greater than zero for lump-sum expense.' });
+      }
+      finalAmount = numAmt;
     }
 
     const mode = paymentMode || (paymentType === 'cash' ? 'cash' : 'credit');
     const docMeta = attachment || document ? JSON.stringify(attachment || document) : null;
-    const finalSupplierId = accountId;
-
-    if (!finalSupplierId) {
-      return res.status(400).json({ error: 'Validation Error: accountId / supplierId is required.' });
-    }
+    const finalSupplierId = accountId || req.body.supplierId || null;
+    const finalParty = (party || partyVendor || req.body.accountName || '').trim();
 
     const newExpense = await db.transaction(async (tx) => {
       const [inserted] = await tx.insert(expenses).values({
         id: req.body.id || `exp-${Date.now()}`,
         siteId,
         supplierId: finalSupplierId,
+        party: finalParty || null,
         date: date || new Date().toISOString().split('T')[0],
         category: category || 'Materials',
-        particulars: particulars || 'Site Expense',
-        amount: String(amount),
+        particulars: particulars || `${category || 'Site'} Expense`,
+        amount: String(finalAmount),
         paymentMode: mode,
         billNo: billNo || '',
         vehicleNo: vehicleNo || '',
-        quantity: quantity ? String(quantity) : '',
+        quantity: finalQtyStr,
         unit: unit || '',
+        unitRate: finalUnitRateStr,
         documentJson: docMeta,
         remarks: notes || remarks || ''
       }).returning();
@@ -171,7 +201,7 @@ router.post('/', requireAdmin, async (req, res) => {
       action: 'CREATE_EXPENSE',
       entity: 'expense',
       entityId: newExpense.id,
-      details: { siteId, category, amount, paymentMode: mode }
+      details: { siteId, category, amount: finalAmount, party: finalParty, paymentMode: mode }
     });
 
     let parsedDoc = null;
@@ -179,11 +209,20 @@ router.post('/', requireAdmin, async (req, res) => {
       try { parsedDoc = JSON.parse(newExpense.documentJson); } catch (err) {}
     }
 
+    let accountName = newExpense.party || 'Vendor';
+    if (!newExpense.party && newExpense.supplierId) {
+      const [supp] = await db.select().from(suppliers).where(eq(suppliers.id, newExpense.supplierId));
+      if (supp) accountName = supp.name;
+    }
+
     res.status(201).json({
       ...newExpense,
       accountId: newExpense.supplierId,
+      party: newExpense.party || accountName,
       date: String(newExpense.date).split('T')[0],
       amount: Number(newExpense.amount),
+      unitRate: newExpense.unitRate ? Number(newExpense.unitRate) : null,
+      accountName,
       document: parsedDoc,
       attachment: parsedDoc,
       notes: newExpense.remarks || ''

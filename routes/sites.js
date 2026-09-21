@@ -31,7 +31,8 @@ router.get('/', async (req, res) => {
 
     const result = allSites.map(site => {
       const siteExps = allExpenses.filter(e => e.siteId === site.id);
-      const sitePays = allPayments.filter(p => p.siteId === site.id);
+      // Strictly direct Site expense clearances (supplierId IS NULL and expenseId IS NOT NULL)
+      const sitePays = allPayments.filter(p => p.siteId === site.id && p.expenseId !== null && !p.supplierId);
       const siteDocs = allDocs.filter(d => d.siteId === site.id);
 
       const totalCost = siteExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -117,7 +118,9 @@ router.get('/:siteId/categories', async (req, res) => {
     if (!site) return res.status(404).json({ error: 'Site not found' });
 
     const siteExps = await db.select().from(expenses).where(eq(expenses.siteId, siteId));
-    const sitePays = await db.select().from(payments).where(eq(payments.siteId, siteId));
+    const allSitePayments = await db.select().from(payments).where(eq(payments.siteId, siteId));
+    // Strictly direct Site expense clearances
+    const sitePays = allSitePayments.filter(p => p.expenseId !== null && !p.supplierId);
     const siteDocs = await db.select().from(siteDocuments).where(eq(siteDocuments.siteId, siteId));
 
     const totalSiteCost = siteExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -142,17 +145,14 @@ router.get('/:siteId/categories', async (req, res) => {
       categoriesMap[cat].totalCost += Number(e.amount) || 0;
       categoriesMap[cat].totalSpent += Number(e.amount) || 0;
       categoriesMap[cat].entriesCount += 1;
-      if (e.supplierId) {
-        categoriesMap[cat].suppliersSet.add(e.supplierId);
+      if (e.party || e.supplierId) {
+        categoriesMap[cat].suppliersSet.add(e.party || e.supplierId);
       }
     });
 
     sitePays.forEach(p => {
-      let cat = p.category;
-      if (!cat && p.expenseId) {
-        const exp = siteExps.find(e => e.id === p.expenseId);
-        if (exp) cat = exp.category;
-      }
+      const linkedExp = siteExps.find(e => e.id === p.expenseId);
+      const cat = linkedExp ? linkedExp.category : p.category;
       if (cat && categoriesMap[cat]) {
         categoriesMap[cat].paidAmount += Number(p.amount) || 0;
       }
@@ -212,13 +212,13 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
     const allSuppliers = await db.select().from(suppliers);
     const allSitePayments = await db.select().from(payments).where(eq(payments.siteId, siteId));
 
+    // Filter direct payments for this category's expenses (supplierId IS NULL)
     const categoryPayments = allSitePayments.filter(p => {
-      if (p.category === category) return true;
+      if (p.supplierId !== null && p.supplierId !== undefined) return false;
       if (p.expenseId) {
-        const linkedExp = categoryExps.find(e => e.id === p.expenseId);
-        return Boolean(linkedExp);
+        return categoryExps.some(e => e.id === p.expenseId);
       }
-      return false;
+      return p.category === category;
     });
 
     const expensePaidMap = {};
@@ -236,7 +236,8 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
     const unallocatedAmount = Math.max(0, categoryPaidAmount - allocatedTotal);
 
     const enrichedExpenses = categoryExps.map(e => {
-      const acc = allSuppliers.find(a => a.id === e.supplierId);
+      const acc = e.supplierId ? allSuppliers.find(a => a.id === e.supplierId) : null;
+      const partyName = e.party || (acc ? acc.name : 'Vendor');
       const billAmount = Number(e.amount) || 0;
       const rawRowPaid = expensePaidMap[e.id] || 0;
       const rowPaid = Math.min(rawRowPaid, billAmount);
@@ -244,8 +245,8 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
       const isOverpaid = rawRowPaid > billAmount;
 
       let rowStatus;
-      if (rawRowPaid >= billAmount) rowStatus = 'paid';
-      else if (rawRowPaid > 0) rowStatus = 'partial';
+      if (rowPending <= 0.01) rowStatus = 'paid';
+      else if (rowPaid > 0) rowStatus = 'partial';
       else rowStatus = 'unpaid';
 
       let parsedDoc = null;
@@ -255,10 +256,12 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
 
       return {
         ...e,
-        accountId: e.supplierId,
-        accountName: acc ? acc.name : 'Unknown Khata',
+        party: partyName,
+        accountId: e.supplierId || null,
+        accountName: partyName,
         accountPhone: acc ? acc.phone : '',
         amount: Number(e.amount),
+        unitRate: e.unitRate ? Number(e.unitRate) : null,
         date: String(e.date).split('T')[0],
         document: parsedDoc,
         attachment: parsedDoc,

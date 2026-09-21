@@ -1,7 +1,7 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { suppliers, expenses, payments, sites } from '../db/schema.js';
-import { eq, desc, asc } from 'drizzle-orm';
+import { suppliers, expenses, payments, sites, paymentAllocations } from '../db/schema.js';
+import { eq, desc, asc, inArray } from 'drizzle-orm';
 import { requireAdmin } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
 
@@ -13,6 +13,9 @@ router.get('/', async (req, res) => {
     const allSuppliers = await db.select().from(suppliers);
     const allExpenses = await db.select().from(expenses);
     const allPayments = await db.select().from(payments);
+    const allAllocations = await db.select().from(paymentAllocations);
+
+    const allocatedPaymentIds = new Set(allAllocations.map(a => a.paymentId));
 
     const result = allSuppliers.map(account => {
       const creditExps = allExpenses.filter(e => e.supplierId === account.id && e.paymentMode === 'credit');
@@ -89,6 +92,73 @@ router.post('/', requireAdmin, async (req, res) => {
   }
 });
 
+// GET /api/suppliers/:id/outstanding-bills
+router.get('/:id/outstanding-bills', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [account] = await db.select().from(suppliers).where(eq(suppliers.id, id));
+    if (!account) return res.status(404).json({ error: 'Supplier account not found' });
+
+    const allSites = await db.select().from(sites);
+    const supplierExps = await db
+      .select()
+      .from(expenses)
+      .where(eq(expenses.supplierId, id))
+      .orderBy(asc(expenses.date));
+
+    const creditExps = supplierExps.filter(e => e.paymentMode === 'credit');
+    const expIds = creditExps.map(e => e.id);
+
+    let allAllocations = [];
+    if (expIds.length > 0) {
+      allAllocations = await db.select().from(paymentAllocations).where(inArray(paymentAllocations.expenseId, expIds));
+    }
+
+    const accPayments = await db.select().from(payments).where(eq(payments.supplierId, id));
+    const allocatedPaymentIds = new Set(allAllocations.map(a => a.paymentId));
+
+    const outstandingBills = creditExps.map(exp => {
+      const site = allSites.find(s => s.id === exp.siteId);
+      const totalAllocated = allAllocations
+        .filter(a => a.expenseId === exp.id)
+        .reduce((sum, a) => sum + Number(a.amount || 0), 0);
+
+      const legacyPaid = accPayments
+        .filter(p => p.expenseId === exp.id && !allocatedPaymentIds.has(p.id))
+        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+      const billAmount = Number(exp.amount) || 0;
+      const paidAmount = totalAllocated + legacyPaid;
+      const remainingAmount = Math.max(0, billAmount - paidAmount);
+
+      let status = 'unpaid';
+      if (paidAmount >= billAmount) status = 'paid';
+      else if (paidAmount > 0) status = 'partial';
+
+      return {
+        id: exp.id,
+        expenseId: exp.id,
+        billNo: exp.billNo || `EXP-${exp.id.slice(-4)}`,
+        date: String(exp.date).split('T')[0],
+        siteId: exp.siteId,
+        siteName: site ? site.name : '',
+        category: exp.category,
+        particulars: exp.particulars || '',
+        amount: billAmount,
+        billAmount,
+        paidAmount,
+        remainingAmount,
+        status
+      };
+    }).filter(b => b.remainingAmount > 0);
+
+    res.json(outstandingBills);
+  } catch (err) {
+    console.error('Error in GET /api/suppliers/:id/outstanding-bills:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /api/suppliers/:id/ledger (Read-only for both Admin & Manager)
 router.get('/:id/ledger', async (req, res) => {
   try {
@@ -107,10 +177,33 @@ router.get('/:id/ledger', async (req, res) => {
       .from(payments)
       .where(eq(payments.supplierId, id));
 
+    const expIds = creditExps.map(e => e.id);
+    let allAllocations = [];
+    if (expIds.length > 0) {
+      allAllocations = await db.select().from(paymentAllocations).where(inArray(paymentAllocations.expenseId, expIds));
+    }
+
+    const allocatedPaymentIds = new Set(allAllocations.map(a => a.paymentId));
+
     const formattedCreditExps = creditExps
       .filter(e => e.paymentMode === 'credit')
       .map(e => {
         const site = allSites.find(s => s.id === e.siteId);
+        const billAmount = Number(e.amount) || 0;
+        const totalAllocated = allAllocations
+          .filter(a => a.expenseId === e.id)
+          .reduce((sum, a) => sum + Number(a.amount || 0), 0);
+        const legacyPaid = accPayments
+          .filter(p => p.expenseId === e.id && !allocatedPaymentIds.has(p.id))
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+        const paidAmount = totalAllocated + legacyPaid;
+        const remainingAmount = Math.max(0, billAmount - paidAmount);
+
+        let status = 'unpaid';
+        if (paidAmount >= billAmount) status = 'paid';
+        else if (paidAmount > 0) status = 'partial';
+
         return {
           id: e.id,
           date: String(e.date).split('T')[0],
@@ -121,26 +214,39 @@ router.get('/:id/ledger', async (req, res) => {
           category: e.category || '',
           refNo: e.billNo || `EXP-${e.id.slice(-4)}`,
           quantityInfo: e.quantity ? `${e.quantity} ${e.unit || ''}`.trim() : '',
-          debit: Number(e.amount),
+          debit: billAmount,
           credit: 0,
+          billAmount,
+          paidAmount,
+          remainingAmount,
+          status,
           remarks: e.remarks
         };
       });
 
     const formattedPayments = accPayments.map(p => {
-      let linkedExpenseInfo = '';
-      if (p.expenseId) {
+      const pAllocations = allAllocations.filter(a => a.paymentId === p.id);
+      let clearedBillsText = '';
+      if (pAllocations.length > 0) {
+        const clearedDetails = pAllocations.map(a => {
+          const exp = creditExps.find(e => e.id === a.expenseId);
+          const ref = exp ? (exp.billNo || `EXP-${exp.id.slice(-4)}`) : a.expenseId;
+          return `${ref} (Rs. ${Number(a.amount).toLocaleString('en-PK')})`;
+        });
+        clearedBillsText = `Cleared: ${clearedDetails.join(', ')}`;
+      } else if (p.expenseId) {
         const exp = creditExps.find(e => e.id === p.expenseId);
-        if (exp) linkedExpenseInfo = `Settled bill ${exp.billNo || exp.id}`;
+        if (exp) clearedBillsText = `Settled bill ${exp.billNo || exp.id}`;
       }
+
       const paySite = p.siteId ? allSites.find(s => s.id === p.siteId) : null;
       return {
         id: p.id,
         date: String(p.date).split('T')[0],
         type: 'payment',
-        particulars: p.isAdvance
+        particulars: clearedBillsText || (p.isAdvance
           ? `Advance Payment (${(p.paymentMethod || '').toUpperCase()})`
-          : (linkedExpenseInfo || `Payment via ${(p.paymentMethod || '').toUpperCase()}`),
+          : `Payment via ${(p.paymentMethod || '').toUpperCase()}`),
         siteName: paySite ? paySite.name : '',
         siteId: p.siteId || '',
         category: '',
@@ -149,6 +255,14 @@ router.get('/:id/ledger', async (req, res) => {
         debit: 0,
         credit: Number(p.amount),
         isAdvance: Boolean(p.isAdvance),
+        clearedBills: pAllocations.map(a => {
+          const exp = creditExps.find(e => e.id === a.expenseId);
+          return {
+            expenseId: a.expenseId,
+            billNo: exp ? exp.billNo : '',
+            amount: Number(a.amount)
+          };
+        }),
         remarks: p.remarks
       };
     });

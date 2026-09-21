@@ -156,7 +156,8 @@ export const SEED_EXPENSES = [
   {
     id: "exp-101",
     siteId: "site-1",
-    accountId: "acc-1", // Al-Madina Cement
+    supplierId: "acc-1", // Al-Madina Cement
+    party: "Al-Madina Cement & DG Khan Steel",
     date: "2026-09-05",
     category: "Cement",
     particulars: "500 bags Bestway OPC Cement for boundary wall foundation",
@@ -166,13 +167,15 @@ export const SEED_EXPENSES = [
     vehicleNo: "TK-482",
     quantity: "500",
     unit: "Bags",
+    unitRate: 1000,
     document: { name: "Bilty_Receipt_AMD991.pdf", size: "245 KB", type: "pdf" },
     remarks: "Delivered to Main Gate storage shed. Unloaded by site helpers."
   },
   {
     id: "exp-102",
     siteId: "site-1",
-    accountId: "acc-10", // Khan Cement Supplies
+    supplierId: "acc-10", // Khan Cement Supplies
+    party: "Khan Cement Supplies",
     date: "2026-09-08",
     category: "Cement",
     particulars: "300 bags Falcon Brand Cement for road drainage culvert",
@@ -182,13 +185,15 @@ export const SEED_EXPENSES = [
     vehicleNo: "LES-990",
     quantity: "300",
     unit: "Bags",
+    unitRate: 1000,
     document: { name: "Delivery_Challan_KhanCement.jpg", size: "180 KB", type: "image" },
     remarks: "Delivered on urgent notice for culvert casting."
   },
   {
     id: "exp-103",
     siteId: "site-1",
-    accountId: "acc-11", // ABC Cement Depot
+    supplierId: "acc-11", // ABC Cement Depot
+    party: "ABC Cement Depot",
     date: "2026-09-15",
     category: "Cement",
     particulars: "200 bags Fauji Cement for retaining plaster mix",
@@ -198,13 +203,15 @@ export const SEED_EXPENSES = [
     vehicleNo: "RIP-702",
     quantity: "200",
     unit: "Bags",
+    unitRate: 1050,
     document: { name: "Gate_Pass_ABC440.pdf", size: "310 KB", type: "pdf" },
     remarks: "Received and stamped by Munshi Rasheed."
   },
   {
     id: "exp-104",
     siteId: "site-1",
-    accountId: "acc-1", // Al-Madina Cement (additional transaction)
+    supplierId: "acc-1", // Al-Madina Cement (additional transaction)
+    party: "Al-Madina Cement & DG Khan Steel",
     date: "2026-09-22",
     category: "Cement",
     particulars: "400 bags OPC Cement for main boulevard curb casting",
@@ -214,6 +221,7 @@ export const SEED_EXPENSES = [
     vehicleNo: "ICT-331",
     quantity: "400",
     unit: "Bags",
+    unitRate: 1000,
     document: { name: "Weighbridge_AMD1044.pdf", size: "195 KB", type: "pdf" },
     remarks: "Batch test slip attached."
   },

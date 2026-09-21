@@ -51,7 +51,8 @@ export const suppliers = pgTable('suppliers', {
 export const expenses = pgTable('expenses', {
   id: text('id').primaryKey(),
   siteId: text('site_id').notNull().references(() => sites.id, { onDelete: 'restrict' }),
-  supplierId: text('supplier_id').notNull().references(() => suppliers.id, { onDelete: 'restrict' }),
+  supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'restrict' }),
+  party: text('party'),
   date: date('date').notNull(),
   category: text('category').notNull(),
   particulars: text('particulars'),
@@ -61,6 +62,7 @@ export const expenses = pgTable('expenses', {
   vehicleNo: text('vehicle_no'),
   quantity: text('quantity'),
   unit: text('unit'),
+  unitRate: numeric('unit_rate', { precision: 14, scale: 2 }),
   documentJson: text('document_json'),
   remarks: text('remarks'),
   createdAt: timestamp('created_at').defaultNow()
@@ -68,7 +70,7 @@ export const expenses = pgTable('expenses', {
 
 export const payments = pgTable('payments', {
   id: text('id').primaryKey(),
-  supplierId: text('supplier_id').notNull().references(() => suppliers.id, { onDelete: 'restrict' }),
+  supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'restrict' }),
   siteId: text('site_id').references(() => sites.id, { onDelete: 'set null' }),
   expenseId: text('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
   date: date('date').notNull(),
@@ -92,5 +94,13 @@ export const siteDocuments = pgTable('site_documents', {
   referenceNo: text('reference_no'),
   dateAdded: date('date_added'),
   notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const paymentAllocations = pgTable('payment_allocations', {
+  id: text('id').primaryKey(),
+  paymentId: text('payment_id').notNull().references(() => payments.id, { onDelete: 'cascade' }),
+  expenseId: text('expense_id').notNull().references(() => expenses.id, { onDelete: 'restrict' }),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
   createdAt: timestamp('created_at').defaultNow()
 });

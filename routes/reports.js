@@ -79,7 +79,7 @@ router.get('/rokar', async (req, res) => {
       .filter(e => e.paymentMode === 'cash')
       .map(e => {
         const site = allSites.find(s => s.id === e.siteId);
-        const acc = allSuppliers.find(a => a.id === e.supplierId);
+        const acc = e.supplierId ? allSuppliers.find(a => a.id === e.supplierId) : null;
         return {
           id: e.id,
           date: String(e.date).split('T')[0],
@@ -87,7 +87,7 @@ router.get('/rokar', async (req, res) => {
           method: 'cash',
           amount: Number(e.amount),
           particulars: e.particulars,
-          party: acc ? acc.name : "Direct Cash",
+          party: e.party || (acc ? acc.name : "Direct Cash"),
           site: site ? site.name : "",
           refNo: e.billNo || `EXP-${e.id.slice(-4)}`,
           category: e.category
@@ -95,18 +95,26 @@ router.get('/rokar', async (req, res) => {
       });
 
     const paymentItems = allPays.map(p => {
-      const acc = allSuppliers.find(a => a.id === p.supplierId);
+      const acc = p.supplierId ? allSuppliers.find(a => a.id === p.supplierId) : null;
+      const site = p.siteId ? allSites.find(s => s.id === p.siteId) : null;
+      const exp = p.expenseId ? allExps.find(e => e.id === p.expenseId) : null;
+      
+      let partyName = "Party Payment";
+      if (acc) partyName = acc.name;
+      else if (exp) partyName = exp.party || "Site Clearance";
+
       return {
+        ...p,
         id: p.id,
         date: String(p.date).split('T')[0],
         type: 'payment',
         method: p.paymentMethod,
         amount: Number(p.amount),
-        particulars: p.isAdvance ? "Advance Payment" : (p.remarks || "Khata Payment"),
-        party: acc ? acc.name : "Party Payment",
-        site: "",
+        particulars: p.isAdvance ? "Advance Payment" : (p.remarks || "Clearance Payment"),
+        party: partyName,
+        site: site ? site.name : "",
         refNo: p.referenceNo || `PAY-${p.id.slice(-4)}`,
-        category: "Liability Settlement"
+        category: p.category || "Site Expense Clearance"
       };
     });
 

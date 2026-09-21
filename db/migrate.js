@@ -93,7 +93,8 @@ export async function runMigration() {
     CREATE TABLE IF NOT EXISTS expenses (
       id TEXT PRIMARY KEY,
       site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE RESTRICT,
-      supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+      supplier_id TEXT REFERENCES suppliers(id) ON DELETE RESTRICT,
+      party TEXT,
       date DATE NOT NULL,
       category TEXT NOT NULL,
       particulars TEXT,
@@ -103,6 +104,7 @@ export async function runMigration() {
       vehicle_no TEXT,
       quantity TEXT,
       unit TEXT,
+      unit_rate NUMERIC(14, 2),
       document_json TEXT,
       remarks TEXT,
       created_at TIMESTAMPTZ DEFAULT now()
@@ -110,7 +112,7 @@ export async function runMigration() {
 
     CREATE TABLE IF NOT EXISTS payments (
       id TEXT PRIMARY KEY,
-      supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+      supplier_id TEXT REFERENCES suppliers(id) ON DELETE RESTRICT,
       site_id TEXT REFERENCES sites(id) ON DELETE SET NULL,
       expense_id TEXT REFERENCES expenses(id) ON DELETE SET NULL,
       date DATE NOT NULL,
@@ -137,8 +139,33 @@ export async function runMigration() {
       created_at TIMESTAMPTZ DEFAULT now()
     );
 
+    CREATE TABLE IF NOT EXISTS payment_allocations (
+      id TEXT PRIMARY KEY,
+      payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+      expense_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE RESTRICT,
+      amount NUMERIC(14, 2) NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
     DO $$ 
     BEGIN
+      ALTER TABLE expenses ALTER COLUMN supplier_id DROP NOT NULL;
+      ALTER TABLE payments ALTER COLUMN supplier_id DROP NOT NULL;
+      
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='expenses' AND column_name='party'
+      ) THEN
+        ALTER TABLE expenses ADD COLUMN party TEXT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='expenses' AND column_name='unit_rate'
+      ) THEN
+        ALTER TABLE expenses ADD COLUMN unit_rate NUMERIC(14, 2);
+      END IF;
+
       IF EXISTS (
         SELECT 1 FROM information_schema.columns 
         WHERE table_name='site_documents' AND column_name='doctype'
@@ -153,7 +180,7 @@ export async function runMigration() {
       END IF;
     END $$;
 
-    -- Corrected aggregation views with CTEs to avoid Cartesian Fan-Out
+    -- Aggregation views for Site Summary and Supplier Balance
     CREATE OR REPLACE VIEW v_site_summary AS
     WITH site_exp AS (
       SELECT site_id, COALESCE(SUM(amount), 0) AS total_cost
@@ -163,7 +190,7 @@ export async function runMigration() {
     site_pay AS (
       SELECT site_id, COALESCE(SUM(amount), 0) AS paid_amount
       FROM payments
-      WHERE site_id IS NOT NULL
+      WHERE site_id IS NOT NULL AND expense_id IS NOT NULL AND supplier_id IS NULL
       GROUP BY site_id
     )
     SELECT
@@ -181,6 +208,7 @@ export async function runMigration() {
         supplier_id, 
         COALESCE(SUM(amount) FILTER (WHERE payment_mode = 'credit'), 0) AS total_credit_billed
       FROM expenses
+      WHERE supplier_id IS NOT NULL
       GROUP BY supplier_id
     ),
     sup_pay AS (
@@ -188,6 +216,7 @@ export async function runMigration() {
         supplier_id, 
         COALESCE(SUM(amount), 0) AS total_paid
       FROM payments
+      WHERE supplier_id IS NOT NULL
       GROUP BY supplier_id
     )
     SELECT
