@@ -110,6 +110,51 @@ router.post('/', requireAdmin, async (req, res) => {
   }
 });
 
+// PATCH /api/sites/:siteId (Admin only)
+router.patch('/:siteId', requireAdmin, async (req, res) => {
+  try {
+    const { siteId } = req.params;
+    const { status, name, location, area, description } = req.body;
+    const [existing] = await db.select().from(sites).where(eq(sites.id, siteId));
+    if (!existing) return res.status(404).json({ error: 'Site not found' });
+
+    const updates = {};
+    if (status !== undefined) {
+      const validStatus = String(status).toLowerCase().trim();
+      if (validStatus !== 'active' && validStatus !== 'inactive') {
+        return res.status(400).json({ error: 'Validation Error: Site status must be either "active" or "inactive".' });
+      }
+      updates.status = validStatus;
+    }
+    if (name !== undefined) updates.name = name.trim();
+    if (location !== undefined) updates.location = location.trim();
+    if (area !== undefined) updates.area = area.trim();
+    if (description !== undefined) updates.description = description.trim();
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ error: 'Validation Error: No valid update fields provided.' });
+    }
+
+    const [updated] = await db.update(sites).set(updates).where(eq(sites.id, siteId)).returning();
+
+    await logAudit({
+      req,
+      action: 'UPDATE_SITE_STATUS',
+      entity: 'site',
+      entityId: siteId,
+      details: updates
+    });
+
+    res.json({
+      ...updated,
+      startDate: updated.startDate ? String(updated.startDate).split('T')[0] : null
+    });
+  } catch (err) {
+    console.error('Error in PATCH /api/sites/:siteId:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /api/sites/:siteId/categories
 router.get('/:siteId/categories', async (req, res) => {
   try {
