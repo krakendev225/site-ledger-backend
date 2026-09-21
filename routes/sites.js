@@ -155,6 +155,35 @@ router.patch('/:siteId', requireAdmin, async (req, res) => {
   }
 });
 
+export function getCategoryBucket(catName) {
+  if (!catName) return "Other";
+  const trimmed = String(catName).trim();
+  const match = STANDARD_CATEGORIES.find(c => c.toLowerCase() === trimmed.toLowerCase());
+  return match || "Other";
+}
+
+export function isCategoryMatch(expCat, reqCat) {
+  if (!expCat && !reqCat) return true;
+  if (!expCat || !reqCat) return false;
+
+  const expTrim = String(expCat).trim();
+  const reqTrim = String(reqCat).trim();
+
+  // Case 1: Direct case-insensitive match
+  if (expTrim.toLowerCase() === reqTrim.toLowerCase()) {
+    return true;
+  }
+
+  // Case 2: Requested category is "Other" (or "other")
+  // Matches any expense that is explicitly "Other" / "other" OR is NOT in STANDARD_CATEGORIES
+  if (reqTrim.toLowerCase() === 'other') {
+    const isStandard = STANDARD_CATEGORIES.some(c => c.toLowerCase() === expTrim.toLowerCase());
+    return !isStandard;
+  }
+
+  return false;
+}
+
 // GET /api/sites/:siteId/categories
 router.get('/:siteId/categories', async (req, res) => {
   try {
@@ -186,7 +215,7 @@ router.get('/:siteId/categories', async (req, res) => {
     });
 
     siteExps.forEach(e => {
-      const cat = categoriesMap[e.category] ? e.category : "Other";
+      const cat = getCategoryBucket(e.category);
       categoriesMap[cat].totalCost += Number(e.amount) || 0;
       categoriesMap[cat].totalSpent += Number(e.amount) || 0;
       categoriesMap[cat].entriesCount += 1;
@@ -197,7 +226,8 @@ router.get('/:siteId/categories', async (req, res) => {
 
     sitePays.forEach(p => {
       const linkedExp = siteExps.find(e => e.id === p.expenseId);
-      const cat = linkedExp ? linkedExp.category : p.category;
+      const rawCat = linkedExp ? linkedExp.category : p.category;
+      const cat = getCategoryBucket(rawCat);
       if (cat && categoriesMap[cat]) {
         categoriesMap[cat].paidAmount += Number(p.amount) || 0;
       }
@@ -248,11 +278,13 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
     const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
     if (!site) return res.status(404).json({ error: 'Site not found' });
 
-    const categoryExps = await db
+    const allSiteExps = await db
       .select()
       .from(expenses)
-      .where(and(eq(expenses.siteId, siteId), eq(expenses.category, category)))
+      .where(eq(expenses.siteId, siteId))
       .orderBy(asc(expenses.date));
+
+    const categoryExps = allSiteExps.filter(e => isCategoryMatch(e.category, category));
 
     const allSuppliers = await db.select().from(suppliers);
     const allSitePayments = await db.select().from(payments).where(eq(payments.siteId, siteId));
@@ -263,7 +295,7 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
       if (p.expenseId) {
         return categoryExps.some(e => e.id === p.expenseId);
       }
-      return p.category === category;
+      return isCategoryMatch(p.category, category);
     });
 
     const expensePaidMap = {};
