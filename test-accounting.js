@@ -137,7 +137,7 @@ async function runTests() {
       expenseId: exp1.id,
       siteId: testSiteId,
       amount: 25000,
-      paymentMethod: 'bank',
+      paymentMethod: 'cash',
       date: '2026-09-18',
       remarks: 'Final clearance'
     })

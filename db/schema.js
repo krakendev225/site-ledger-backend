@@ -1,4 +1,4 @@
-import { pgTable, text, numeric, date, timestamp, boolean } from 'drizzle-orm/pg-core';
+import { pgTable, text, numeric, date, timestamp, boolean, integer, unique } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -44,13 +44,61 @@ export const suppliers = pgTable('suppliers', {
   phone: text('phone'),
   person: text('person'),
   city: text('city'),
+  status: text('status').default('active'),
   openingBalance: numeric('opening_balance', { precision: 14, scale: 2 }).default('0.00'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const employees = pgTable('employees', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  phone: text('phone'),
+  role: text('role'),
+  monthlySalary: numeric('monthly_salary', { precision: 14, scale: 2 }).notNull(),
+  salaryDueDay: integer('salary_due_day').default(15).notNull(),
+  joiningDate: date('joining_date'),
+  status: text('status').default('active'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const employeeSalaryPeriods = pgTable('employee_salary_periods', {
+  id: text('id').primaryKey(),
+  employeeId: text('employee_id').notNull().references(() => employees.id, { onDelete: 'cascade' }),
+  periodYear: integer('period_year').notNull(),
+  periodMonth: integer('period_month').notNull(),
+  salaryAmount: numeric('salary_amount', { precision: 14, scale: 2 }).notNull(),
+  dueDate: date('due_date').notNull(),
+  status: text('status').default('unpaid'), // 'unpaid' | 'partial' | 'paid'
+  createdAt: timestamp('created_at').defaultNow()
+}, (t) => ({
+  unqPeriod: unique().on(t.employeeId, t.periodYear, t.periodMonth)
+}));
+
+export const properties = pgTable('properties', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  location: text('location'),
+  propertyType: text('property_type'),
+  status: text('status').default('active'), // 'active' | 'inactive' | 'sold' | 'development'
+  description: text('description'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const banks = pgTable('banks', {
+  id: text('id').primaryKey(),
+  bankName: text('bank_name').notNull(),
+  accountTitle: text('account_title').notNull(),
+  accountNumber: text('account_number').notNull(),
+  branch: text('branch'),
+  status: text('status').default('active'),
+  notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow()
 });
 
 export const expenses = pgTable('expenses', {
   id: text('id').primaryKey(),
-  siteId: text('site_id').notNull().references(() => sites.id, { onDelete: 'restrict' }),
+  siteId: text('site_id').references(() => sites.id, { onDelete: 'restrict' }),
   supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'restrict' }),
   party: text('party'),
   date: date('date').notNull(),
@@ -70,9 +118,14 @@ export const expenses = pgTable('expenses', {
 
 export const payments = pgTable('payments', {
   id: text('id').primaryKey(),
+  paymentContext: text('payment_context').default('site_clearance').notNull(), // 'site_clearance' | 'supplier_payment' | 'supplier_cash_expense' | 'employee_salary'
   supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'restrict' }),
   siteId: text('site_id').references(() => sites.id, { onDelete: 'set null' }),
   expenseId: text('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+  employeeId: text('employee_id').references(() => employees.id, { onDelete: 'set null' }),
+  bankAccountId: text('bank_account_id').references(() => banks.id, { onDelete: 'set null' }),
+  propertyId: text('property_id').references(() => properties.id, { onDelete: 'set null' }),
+  salaryPeriodId: text('salary_period_id').references(() => employeeSalaryPeriods.id, { onDelete: 'set null' }),
   date: date('date').notNull(),
   amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
   paymentMethod: text('payment_method').notNull(), // 'cash' | 'bank' | 'cheque'
@@ -83,9 +136,29 @@ export const payments = pgTable('payments', {
   createdAt: timestamp('created_at').defaultNow()
 });
 
+export const documents = pgTable('documents', {
+  id: text('id').primaryKey(),
+  entityType: text('entity_type').notNull(), // 'site' | 'property' | 'employee' | 'bank' | 'supplier'
+  entityId: text('entity_id').notNull(),
+  title: text('title').notNull(),
+  category: text('category'),
+  fileName: text('file_name'),
+  storedName: text('stored_name'),
+  docType: text('doc_type'),
+  mimeType: text('mime_type'),
+  fileSize: text('file_size'),
+  storagePath: text('storage_path'),
+  fileAvailable: boolean('file_available').default(true),
+  referenceNo: text('reference_no'),
+  dateAdded: date('date_added'),
+  notes: text('notes'),
+  uploadedBy: text('uploaded_by'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
 export const siteDocuments = pgTable('site_documents', {
   id: text('id').primaryKey(),
-  siteId: text('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  siteId: text('site_id').references(() => sites.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   category: text('category'),
   fileName: text('file_name'),
@@ -104,3 +177,4 @@ export const paymentAllocations = pgTable('payment_allocations', {
   amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
   createdAt: timestamp('created_at').defaultNow()
 });
+

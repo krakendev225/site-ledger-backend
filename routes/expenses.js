@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { expenses, sites, suppliers } from '../db/schema.js';
+import { expenses, sites, suppliers, payments } from '../db/schema.js';
 import { eq, desc } from 'drizzle-orm';
 import { requireAdmin } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
@@ -113,6 +113,7 @@ router.post('/', requireAdmin, async (req, res) => {
     const {
       siteId,
       accountId,
+      supplierId,
       party,
       partyVendor,
       date,
@@ -132,8 +133,11 @@ router.post('/', requireAdmin, async (req, res) => {
       remarks
     } = req.body;
 
-    if (!siteId) {
-      return res.status(400).json({ error: 'Validation Error: siteId is required for every expense.' });
+    const finalSiteId = siteId || null;
+    const finalSupplierId = accountId || supplierId || null;
+
+    if (!finalSiteId && !finalSupplierId) {
+      return res.status(400).json({ error: 'Validation Error: Expense must specify either a siteId or an accountId/supplierId.' });
     }
 
     const hasQty = quantity !== undefined && quantity !== null && String(quantity).trim() !== '';
@@ -144,7 +148,6 @@ router.post('/', requireAdmin, async (req, res) => {
     let finalUnitRateStr = null;
 
     if (hasQty || hasRate) {
-      // Case A or Case C
       if (!hasQty || !hasRate) {
         return res.status(400).json({ error: 'Validation Error: Both Quantity and Unit Rate are required for granular expense entry.' });
       }
@@ -160,7 +163,6 @@ router.post('/', requireAdmin, async (req, res) => {
       finalQtyStr = String(quantity).trim();
       finalUnitRateStr = String(numRate);
     } else {
-      // Case B — Lump-sum expense
       const numAmt = Number(amount);
       if (!numAmt || numAmt <= 0) {
         return res.status(400).json({ error: 'Validation Error: Amount must be greater than zero for lump-sum expense.' });
@@ -170,18 +172,29 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const mode = paymentMode || (paymentType === 'cash' ? 'cash' : 'credit');
     const docMeta = attachment || document ? JSON.stringify(attachment || document) : null;
-    const finalSupplierId = accountId || req.body.supplierId || null;
     const finalParty = (party || partyVendor || req.body.accountName || '').trim();
 
-    const newExpense = await db.transaction(async (tx) => {
+    // Verify entity existence
+    if (finalSiteId) {
+      const [st] = await db.select().from(sites).where(eq(sites.id, finalSiteId));
+      if (!st) return res.status(400).json({ error: `Validation Error: Site '${finalSiteId}' does not exist.` });
+    }
+
+    if (finalSupplierId) {
+      const [sp] = await db.select().from(suppliers).where(eq(suppliers.id, finalSupplierId));
+      if (!sp) return res.status(400).json({ error: `Validation Error: Supplier '${finalSupplierId}' does not exist.` });
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const expId = req.body.id || `exp-${Date.now()}`;
       const [inserted] = await tx.insert(expenses).values({
-        id: req.body.id || `exp-${Date.now()}`,
-        siteId,
+        id: expId,
+        siteId: finalSiteId,
         supplierId: finalSupplierId,
         party: finalParty || null,
         date: date || new Date().toISOString().split('T')[0],
         category: category || 'Materials',
-        particulars: particulars || `${category || 'Site'} Expense`,
+        particulars: particulars || `${category || 'Business'} Expense`,
         amount: String(finalAmount),
         paymentMode: mode,
         billNo: billNo || '',
@@ -193,15 +206,54 @@ router.post('/', requireAdmin, async (req, res) => {
         remarks: notes || remarks || ''
       }).returning();
 
-      return inserted;
+      // If paymentMode === 'cash', atomically create corresponding payment entry
+      let createdPayment = null;
+      if (mode === 'cash') {
+        const payId = `pay-${Date.now()}`;
+        if (finalSiteId && !finalSupplierId) {
+          // Site Cash Expense Direct Clearance
+          const [pay] = await tx.insert(payments).values({
+            id: payId,
+            paymentContext: 'site_clearance',
+            supplierId: null,
+            siteId: finalSiteId,
+            expenseId: inserted.id,
+            date: inserted.date,
+            amount: String(finalAmount),
+            paymentMethod: 'cash',
+            category: inserted.category,
+            remarks: 'Cash Expense Direct Clearance'
+          }).returning();
+          createdPayment = pay;
+        } else if (finalSupplierId) {
+          // Supplier Cash Expense Settlement
+          const [pay] = await tx.insert(payments).values({
+            id: payId,
+            paymentContext: 'supplier_cash_expense',
+            supplierId: finalSupplierId,
+            siteId: finalSiteId || null,
+            expenseId: inserted.id,
+            date: inserted.date,
+            amount: String(finalAmount),
+            paymentMethod: 'cash',
+            category: inserted.category,
+            remarks: 'Supplier Cash Expense Settlement'
+          }).returning();
+          createdPayment = pay;
+        }
+      }
+
+      return { expense: inserted, payment: createdPayment };
     });
+
+    const newExpense = result.expense;
 
     await logAudit({
       req,
       action: 'CREATE_EXPENSE',
       entity: 'expense',
       entityId: newExpense.id,
-      details: { siteId, category, amount: finalAmount, party: finalParty, paymentMode: mode }
+      details: { siteId: finalSiteId, supplierId: finalSupplierId, category, amount: finalAmount, party: finalParty, paymentMode: mode }
     });
 
     let parsedDoc = null;
@@ -225,7 +277,11 @@ router.post('/', requireAdmin, async (req, res) => {
       accountName,
       document: parsedDoc,
       attachment: parsedDoc,
-      notes: newExpense.remarks || ''
+      notes: newExpense.remarks || '',
+      cashPayment: result.payment ? {
+        ...result.payment,
+        amount: Number(result.payment.amount)
+      } : null
     });
   } catch (err) {
     console.error('Error in POST /api/expenses:', err);
@@ -234,3 +290,4 @@ router.post('/', requireAdmin, async (req, res) => {
 });
 
 export default router;
+

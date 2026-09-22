@@ -22,23 +22,21 @@ router.get('/summary', async (req, res) => {
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
     const totalPaymentsMade = allPays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalBaqaya = Math.max(0, totalCreditIncurred - totalPaymentsMade);
-    const totalOutflow = totalCashExpenses + totalPaymentsMade;
+    
+    // Unlinked legacy cash expenses (if any exist without a payment record)
+    const paymentExpIds = new Set(allPays.map(p => p.expenseId).filter(Boolean));
+    const legacyUnlinkedCash = allExps
+      .filter(e => e.paymentMode === 'cash' && !paymentExpIds.has(e.id))
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-    const categoryTotals = {
-      "Materials": 0,
-      "Labour": 0,
-      "Machinery": 0,
-      "Transport": 0,
-      "Site Expenses": 0,
-      "Professional / Legal": 0,
-      "Land Acquisition": 0
-    };
+    const totalBaqaya = Math.max(0, totalCreditIncurred - allPays.filter(p => p.paymentContext === 'supplier_payment' || (!p.paymentContext && p.supplierId)).reduce((sum, p) => sum + Number(p.amount || 0), 0));
+    
+    // Payments are the single source of truth for actual money movement
+    const totalOutflow = totalPaymentsMade + legacyUnlinkedCash;
 
+    const categoryTotals = {};
     allExps.forEach(e => {
-      if (categoryTotals.hasOwnProperty(e.category)) {
-        categoryTotals[e.category] += (Number(e.amount) || 0);
-      }
+      categoryTotals[e.category] = (categoryTotals[e.category] || 0) + (Number(e.amount) || 0);
     });
 
     res.json({
@@ -75,10 +73,13 @@ router.get('/rokar', async (req, res) => {
     const allSites = await db.select().from(sites);
     const allSuppliers = await db.select().from(suppliers);
 
-    const cashExpenses = allExps
-      .filter(e => e.paymentMode === 'cash')
+    const paymentExpIds = new Set(allPays.map(p => p.expenseId).filter(Boolean));
+
+    // Legacy unlinked cash expenses (if any exist without a payment record)
+    const legacyCashExpenses = allExps
+      .filter(e => e.paymentMode === 'cash' && !paymentExpIds.has(e.id))
       .map(e => {
-        const site = allSites.find(s => s.id === e.siteId);
+        const site = e.siteId ? allSites.find(s => s.id === e.siteId) : null;
         const acc = e.supplierId ? allSuppliers.find(a => a.id === e.supplierId) : null;
         return {
           id: e.id,
@@ -118,7 +119,7 @@ router.get('/rokar', async (req, res) => {
       };
     });
 
-    let unified = [...cashExpenses, ...paymentItems];
+    let unified = [...paymentItems, ...legacyCashExpenses];
 
     if (from) {
       unified = unified.filter(item => item.date >= from);
@@ -142,5 +143,6 @@ router.get('/rokar', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
 
 export default router;

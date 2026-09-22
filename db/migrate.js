@@ -147,11 +147,121 @@ export async function runMigration() {
       created_at TIMESTAMPTZ DEFAULT now()
     );
 
+    CREATE TABLE IF NOT EXISTS employees (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT,
+      role TEXT,
+      monthly_salary NUMERIC(14, 2) NOT NULL,
+      salary_due_day INT NOT NULL DEFAULT 15,
+      joining_date DATE,
+      status TEXT DEFAULT 'active',
+      notes TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_salary_periods (
+      id TEXT PRIMARY KEY,
+      employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      period_year INT NOT NULL,
+      period_month INT NOT NULL,
+      salary_amount NUMERIC(14, 2) NOT NULL,
+      due_date DATE NOT NULL,
+      status TEXT DEFAULT 'unpaid',
+      created_at TIMESTAMPTZ DEFAULT now(),
+      CONSTRAINT unq_employee_salary_period UNIQUE (employee_id, period_year, period_month)
+    );
+
+    CREATE TABLE IF NOT EXISTS properties (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      location TEXT,
+      property_type TEXT,
+      status TEXT DEFAULT 'active',
+      description TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS banks (
+      id TEXT PRIMARY KEY,
+      bank_name TEXT NOT NULL,
+      account_title TEXT NOT NULL,
+      account_number TEXT NOT NULL,
+      branch TEXT,
+      status TEXT DEFAULT 'active',
+      notes TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT,
+      file_name TEXT,
+      stored_name TEXT,
+      doc_type TEXT,
+      mime_type TEXT,
+      file_size TEXT,
+      storage_path TEXT,
+      file_available BOOLEAN DEFAULT true,
+      reference_no TEXT,
+      date_added DATE,
+      notes TEXT,
+      uploaded_by TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
     DO $$ 
     BEGIN
+      ALTER TABLE expenses ALTER COLUMN site_id DROP NOT NULL;
       ALTER TABLE expenses ALTER COLUMN supplier_id DROP NOT NULL;
       ALTER TABLE payments ALTER COLUMN supplier_id DROP NOT NULL;
-      
+      ALTER TABLE site_documents ALTER COLUMN site_id DROP NOT NULL;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='suppliers' AND column_name='status'
+      ) THEN
+        ALTER TABLE suppliers ADD COLUMN status TEXT DEFAULT 'active';
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='payment_context'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN payment_context TEXT DEFAULT 'site_clearance' NOT NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='employee_id'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN employee_id TEXT REFERENCES employees(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='bank_account_id'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN bank_account_id TEXT REFERENCES banks(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='property_id'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN property_id TEXT REFERENCES properties(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='salary_period_id'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN salary_period_id TEXT REFERENCES employee_salary_periods(id) ON DELETE SET NULL;
+      END IF;
+
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
         WHERE table_name='expenses' AND column_name='party'
@@ -178,19 +288,34 @@ export async function runMigration() {
       ) THEN
         ALTER TABLE site_documents RENAME COLUMN "docType" TO doc_type;
       END IF;
+
+      -- Enforce CHECK constraint on expenses (site_id IS NOT NULL OR supplier_id IS NOT NULL)
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.table_constraints 
+        WHERE constraint_name = 'chk_expense_owner'
+      ) THEN
+        ALTER TABLE expenses ADD CONSTRAINT chk_expense_owner CHECK (site_id IS NOT NULL OR supplier_id IS NOT NULL);
+      END IF;
     END $$;
+
+    -- Migrate legacy metadata from site_documents into unified documents table safely
+    INSERT INTO documents (id, entity_type, entity_id, title, category, file_name, doc_type, file_size, file_available, reference_no, date_added, notes, created_at)
+    SELECT id, 'site', site_id, title, category, file_name, doc_type, file_size, false, reference_no, date_added, notes, created_at
+    FROM site_documents
+    ON CONFLICT (id) DO NOTHING;
 
     -- Aggregation views for Site Summary and Supplier Balance
     CREATE OR REPLACE VIEW v_site_summary AS
     WITH site_exp AS (
       SELECT site_id, COALESCE(SUM(amount), 0) AS total_cost
       FROM expenses
+      WHERE site_id IS NOT NULL
       GROUP BY site_id
     ),
     site_pay AS (
       SELECT site_id, COALESCE(SUM(amount), 0) AS paid_amount
       FROM payments
-      WHERE site_id IS NOT NULL AND expense_id IS NOT NULL AND supplier_id IS NULL
+      WHERE site_id IS NOT NULL AND expense_id IS NOT NULL AND supplier_id IS NULL AND (payment_context = 'site_clearance' OR payment_context IS NULL)
       GROUP BY site_id
     )
     SELECT
@@ -216,7 +341,7 @@ export async function runMigration() {
         supplier_id, 
         COALESCE(SUM(amount), 0) AS total_paid
       FROM payments
-      WHERE supplier_id IS NOT NULL
+      WHERE supplier_id IS NOT NULL AND (payment_context = 'supplier_payment' OR payment_context IS NULL)
       GROUP BY supplier_id
     )
     SELECT
@@ -227,6 +352,7 @@ export async function runMigration() {
     FROM suppliers sup
     LEFT JOIN sup_exp e ON e.supplier_id = sup.id
     LEFT JOIN sup_pay p ON p.supplier_id = sup.id;
+
   `;
 
   await client.query(migrationSql);

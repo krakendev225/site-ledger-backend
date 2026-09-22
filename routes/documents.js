@@ -1,0 +1,248 @@
+import express from 'express';
+import multer from 'multer';
+import path from 'path';
+import fs from 'fs';
+import { db } from '../db/index.js';
+import { documents, sites, properties, employees, banks, suppliers } from '../db/schema.js';
+import { eq, and, desc } from 'drizzle-orm';
+import { requireAdmin } from '../middleware/auth.js';
+import { logAudit } from '../utils/audit.js';
+
+const router = express.Router();
+
+const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), 'uploads');
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const sanitizedBase = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const storedName = `doc-${Date.now()}-${Math.random().toString(36).substring(2, 8)}${ext}`;
+    cb(null, storedName);
+  }
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 25 * 1024 * 1024 } // 25 MB limit
+});
+
+// GET /api/documents (Read-only for Admin & Manager)
+router.get('/', async (req, res) => {
+  try {
+    const { entityType, entityId, category, search } = req.query;
+
+    const allDocs = await db.select().from(documents).orderBy(desc(documents.dateAdded), desc(documents.createdAt));
+    const allSites = await db.select().from(sites);
+    const allProps = await db.select().from(properties);
+    const allEmps = await db.select().from(employees);
+    const allBanks = await db.select().from(banks);
+    const allSupps = await db.select().from(suppliers);
+
+    let filtered = allDocs;
+    if (entityType && entityType !== 'All') {
+      filtered = filtered.filter(d => d.entityType === entityType);
+    }
+    if (entityId) {
+      filtered = filtered.filter(d => d.entityId === entityId);
+    }
+    if (category && category !== 'All') {
+      filtered = filtered.filter(d => d.category === category);
+    }
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase();
+      filtered = filtered.filter(d => 
+        (d.title && d.title.toLowerCase().includes(q)) ||
+        (d.fileName && d.fileName.toLowerCase().includes(q)) ||
+        (d.referenceNo && d.referenceNo.toLowerCase().includes(q))
+      );
+    }
+
+    const result = filtered.map(d => {
+      let entityName = 'Unknown Entity';
+      if (d.entityType === 'site') {
+        const s = allSites.find(x => x.id === d.entityId);
+        if (s) entityName = s.name;
+      } else if (d.entityType === 'property') {
+        const p = allProps.find(x => x.id === d.entityId);
+        if (p) entityName = p.name;
+      } else if (d.entityType === 'employee') {
+        const e = allEmps.find(x => x.id === d.entityId);
+        if (e) entityName = e.name;
+      } else if (d.entityType === 'bank') {
+        const b = allBanks.find(x => x.id === d.entityId);
+        if (b) entityName = `${b.bankName} - ${b.accountTitle}`;
+      } else if (d.entityType === 'supplier') {
+        const sp = allSupps.find(x => x.id === d.entityId);
+        if (sp) entityName = sp.name;
+      }
+
+      // Check physical file availability
+      let available = Boolean(d.fileAvailable);
+      if (d.storagePath && !fs.existsSync(d.storagePath)) {
+        available = false;
+      }
+
+      return {
+        ...d,
+        entityName,
+        fileAvailable: available,
+        dateAdded: d.dateAdded ? String(d.dateAdded).split('T')[0] : null
+      };
+    });
+
+    res.json(result);
+  } catch (err) {
+    console.error('Error in GET /api/documents:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/documents/:id/view (View file inline)
+router.get('/:id/view', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [doc] = await db.select().from(documents).where(eq(documents.id, id));
+    if (!doc) return res.status(404).json({ error: 'Document record not found' });
+
+    if (!doc.storagePath || !fs.existsSync(doc.storagePath)) {
+      return res.status(404).json({
+        error: 'File unavailable — legacy document record',
+        fileAvailable: false
+      });
+    }
+
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName || 'document')}"`);
+    fs.createReadStream(doc.storagePath).pipe(res);
+  } catch (err) {
+    console.error('Error in GET /api/documents/:id/view:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/documents/:id/download (Download file attachment)
+router.get('/:id/download', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [doc] = await db.select().from(documents).where(eq(documents.id, id));
+    if (!doc) return res.status(404).json({ error: 'Document record not found' });
+
+    if (!doc.storagePath || !fs.existsSync(doc.storagePath)) {
+      return res.status(404).json({
+        error: 'File unavailable — legacy document record',
+        fileAvailable: false
+      });
+    }
+
+    res.download(doc.storagePath, doc.fileName || doc.storedName || 'document');
+  } catch (err) {
+    console.error('Error in GET /api/documents/:id/download:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/documents/upload (Admin only)
+router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => {
+  try {
+    const { entityType, entityId, title, category, referenceNo, dateAdded, notes } = req.body;
+
+    if (!entityType || !entityId) {
+      return res.status(400).json({ error: 'Validation Error: entityType and entityId are required.' });
+    }
+    if (!title || !title.trim()) {
+      return res.status(400).json({ error: 'Validation Error: Document title is required.' });
+    }
+
+    let filePath = null;
+    let originalName = '';
+    let storedName = '';
+    let mimeType = 'application/pdf';
+    let fileSize = '1.0 MB';
+    let docType = 'pdf';
+
+    if (req.file) {
+      filePath = req.file.path;
+      originalName = req.file.originalname;
+      storedName = req.file.filename;
+      mimeType = req.file.mimetype;
+      const sizeMb = (req.file.size / (1024 * 1024)).toFixed(1);
+      fileSize = `${sizeMb} MB`;
+      docType = mimeType.startsWith('image/') ? 'image' : 'pdf';
+    } else {
+      // Manual metadata entry without physical file binary
+      originalName = `${title.trim().replace(/\s+/g, '_')}.pdf`;
+      storedName = originalName;
+    }
+
+    const [newDoc] = await db.insert(documents).values({
+      id: req.body.id || `doc-${Date.now()}`,
+      entityType: String(entityType).toLowerCase().trim(),
+      entityId: String(entityId).trim(),
+      title: title.trim(),
+      category: category || 'General',
+      fileName: originalName,
+      storedName,
+      docType,
+      mimeType,
+      fileSize,
+      storagePath: filePath,
+      fileAvailable: Boolean(filePath),
+      referenceNo: referenceNo ? referenceNo.trim() : '',
+      dateAdded: dateAdded || new Date().toISOString().split('T')[0],
+      notes: notes ? notes.trim() : '',
+      uploadedBy: req.user ? req.user.username : 'admin'
+    }).returning();
+
+    await logAudit({
+      req,
+      action: 'UPLOAD_DOCUMENT',
+      entity: 'document',
+      entityId: newDoc.id,
+      details: { title: newDoc.title, entityType, entityId, fileAvailable: Boolean(filePath) }
+    });
+
+    res.status(201).json({
+      ...newDoc,
+      dateAdded: newDoc.dateAdded ? String(newDoc.dateAdded).split('T')[0] : null
+    });
+  } catch (err) {
+    console.error('Error in POST /api/documents/upload:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/documents/:id (Admin only)
+router.delete('/:id', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [doc] = await db.select().from(documents).where(eq(documents.id, id));
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+
+    if (doc.storagePath && fs.existsSync(doc.storagePath)) {
+      try { fs.unlinkSync(doc.storagePath); } catch (e) {}
+    }
+
+    await db.delete(documents).where(eq(documents.id, id));
+
+    await logAudit({
+      req,
+      action: 'DELETE_DOCUMENT',
+      entity: 'document',
+      entityId: id,
+      details: { title: doc.title, entityType: doc.entityType, entityId: doc.entityId }
+    });
+
+    res.json({ success: true, id });
+  } catch (err) {
+    console.error('Error in DELETE /api/documents/:id:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+export default router;

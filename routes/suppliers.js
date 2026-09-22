@@ -20,7 +20,8 @@ router.get('/', async (req, res) => {
     const result = allSuppliers.map(account => {
       const creditExps = allExpenses.filter(e => e.supplierId === account.id && e.paymentMode === 'credit');
       const cashExps = allExpenses.filter(e => e.supplierId === account.id && e.paymentMode === 'cash');
-      const accPayments = allPayments.filter(p => p.supplierId === account.id);
+      // Strictly payments that settle credit balances (exclude supplier_cash_expense)
+      const accPayments = allPayments.filter(p => p.supplierId === account.id && (p.paymentContext === 'supplier_payment' || !p.paymentContext));
 
       const totalCreditBilled = creditExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
       const totalCashBilled = cashExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -172,10 +173,12 @@ router.get('/:id/ledger', async (req, res) => {
       .from(expenses)
       .where(eq(expenses.supplierId, id));
 
-    const accPayments = await db
+    const allPayments = await db
       .select()
       .from(payments)
       .where(eq(payments.supplierId, id));
+
+    const accPayments = allPayments.filter(p => p.paymentContext === 'supplier_payment' || !p.paymentContext);
 
     const expIds = creditExps.map(e => e.id);
     let allAllocations = [];
