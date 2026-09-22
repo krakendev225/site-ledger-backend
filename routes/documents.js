@@ -147,15 +147,29 @@ router.get('/:id/download', async (req, res) => {
   }
 });
 
-// POST /api/documents/upload (Admin only)
-router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => {
+const handleUpload = async (req, res) => {
   try {
-    const { entityType, entityId, title, category, referenceNo, dateAdded, notes } = req.body;
+    const { title, category, docType: reqDocType, referenceNo, dateAdded, notes, description } = req.body;
 
-    if (!entityType || !entityId) {
-      return res.status(400).json({ error: 'Validation Error: entityType and entityId are required.' });
+    let eType = req.body.entityType || 'general';
+    let eId = req.body.entityId || 'erp';
+
+    if (req.body.siteId) {
+      eType = 'site';
+      eId = req.body.siteId;
+    } else if (req.body.propertyId) {
+      eType = 'property';
+      eId = req.body.propertyId;
+    } else if (req.body.supplierId) {
+      eType = 'supplier';
+      eId = req.body.supplierId;
+    } else if (req.body.employeeId) {
+      eType = 'employee';
+      eId = req.body.employeeId;
     }
-    if (!title || !title.trim()) {
+
+    const docTitle = title || (req.file ? req.file.originalname : 'Document');
+    if (!docTitle || !docTitle.trim()) {
       return res.status(400).json({ error: 'Validation Error: Document title is required.' });
     }
 
@@ -164,7 +178,7 @@ router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => 
     let storedName = '';
     let mimeType = 'application/pdf';
     let fileSize = '1.0 MB';
-    let docType = 'pdf';
+    let docType = reqDocType || 'pdf';
 
     if (req.file) {
       filePath = req.file.path;
@@ -173,19 +187,20 @@ router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => 
       mimeType = req.file.mimetype;
       const sizeMb = (req.file.size / (1024 * 1024)).toFixed(1);
       fileSize = `${sizeMb} MB`;
-      docType = mimeType.startsWith('image/') ? 'image' : 'pdf';
+      if (!reqDocType) {
+        docType = mimeType.startsWith('image/') ? 'image' : 'pdf';
+      }
     } else {
-      // Manual metadata entry without physical file binary
-      originalName = `${title.trim().replace(/\s+/g, '_')}.pdf`;
+      originalName = `${docTitle.trim().replace(/\s+/g, '_')}.pdf`;
       storedName = originalName;
     }
 
     const [newDoc] = await db.insert(documents).values({
       id: req.body.id || `doc-${Date.now()}`,
-      entityType: String(entityType).toLowerCase().trim(),
-      entityId: String(entityId).trim(),
-      title: title.trim(),
-      category: category || 'General',
+      entityType: String(eType).toLowerCase().trim(),
+      entityId: String(eId).trim(),
+      title: docTitle.trim(),
+      category: category || reqDocType || 'General',
       fileName: originalName,
       storedName,
       docType,
@@ -195,7 +210,7 @@ router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => 
       fileAvailable: Boolean(filePath),
       referenceNo: referenceNo ? referenceNo.trim() : '',
       dateAdded: dateAdded || new Date().toISOString().split('T')[0],
-      notes: notes ? notes.trim() : '',
+      notes: (notes || description || '').trim(),
       uploadedBy: req.user ? req.user.username : 'admin'
     }).returning();
 
@@ -204,7 +219,7 @@ router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => 
       action: 'UPLOAD_DOCUMENT',
       entity: 'document',
       entityId: newDoc.id,
-      details: { title: newDoc.title, entityType, entityId, fileAvailable: Boolean(filePath) }
+      details: { title: newDoc.title, entityType: eType, entityId: eId, fileAvailable: Boolean(filePath) }
     });
 
     res.status(201).json({
@@ -212,10 +227,15 @@ router.post('/upload', requireAdmin, upload.single('file'), async (req, res) => 
       dateAdded: newDoc.dateAdded ? String(newDoc.dateAdded).split('T')[0] : null
     });
   } catch (err) {
-    console.error('Error in POST /api/documents/upload:', err);
+    console.error('Error in document upload handler:', err);
     res.status(500).json({ error: err.message });
   }
-});
+};
+
+// Mount upload handler on BOTH '/' and '/upload'
+router.post('/', requireAdmin, upload.single('file'), handleUpload);
+router.post('/upload', requireAdmin, upload.single('file'), handleUpload);
+
 
 // DELETE /api/documents/:id (Admin only)
 router.delete('/:id', requireAdmin, async (req, res) => {
