@@ -78,12 +78,16 @@ export const employeeSalaryPeriods = pgTable('employee_salary_periods', {
 export const properties = pgTable('properties', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
+  code: text('code'),
+  siteId: text('site_id').references(() => sites.id, { onDelete: 'set null' }),
   location: text('location'),
   propertyType: text('property_type'),
+  totalValue: numeric('total_value', { precision: 14, scale: 2 }).default('0.00'),
   status: text('status').default('active'), // 'active' | 'inactive' | 'sold' | 'development'
   description: text('description'),
   createdAt: timestamp('created_at').defaultNow()
 });
+
 
 export const banks = pgTable('banks', {
   id: text('id').primaryKey(),
@@ -91,10 +95,13 @@ export const banks = pgTable('banks', {
   accountTitle: text('account_title').notNull(),
   accountNumber: text('account_number').notNull(),
   branch: text('branch'),
+  branchCode: text('branch_code'),
+  iban: text('iban'),
   status: text('status').default('active'),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow()
 });
+
 
 export const expenses = pgTable('expenses', {
   id: text('id').primaryKey(),

@@ -175,8 +175,11 @@ export async function runMigration() {
     CREATE TABLE IF NOT EXISTS properties (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      code TEXT,
+      site_id TEXT REFERENCES sites(id) ON DELETE SET NULL,
       location TEXT,
       property_type TEXT,
+      total_value NUMERIC(14, 2) DEFAULT 0.00,
       status TEXT DEFAULT 'active',
       description TEXT,
       created_at TIMESTAMPTZ DEFAULT now()
@@ -188,6 +191,8 @@ export async function runMigration() {
       account_title TEXT NOT NULL,
       account_number TEXT NOT NULL,
       branch TEXT,
+      branch_code TEXT,
+      iban TEXT,
       status TEXT DEFAULT 'active',
       notes TEXT,
       created_at TIMESTAMPTZ DEFAULT now()
@@ -222,10 +227,46 @@ export async function runMigration() {
 
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
+        WHERE table_name='properties' AND column_name='code'
+      ) THEN
+        ALTER TABLE properties ADD COLUMN code TEXT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='properties' AND column_name='site_id'
+      ) THEN
+        ALTER TABLE properties ADD COLUMN site_id TEXT REFERENCES sites(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='properties' AND column_name='total_value'
+      ) THEN
+        ALTER TABLE properties ADD COLUMN total_value NUMERIC(14, 2) DEFAULT 0.00;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='banks' AND column_name='branch_code'
+      ) THEN
+        ALTER TABLE banks ADD COLUMN branch_code TEXT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='banks' AND column_name='iban'
+      ) THEN
+        ALTER TABLE banks ADD COLUMN iban TEXT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
         WHERE table_name='suppliers' AND column_name='status'
       ) THEN
         ALTER TABLE suppliers ADD COLUMN status TEXT DEFAULT 'active';
       END IF;
+
 
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
