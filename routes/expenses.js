@@ -134,7 +134,17 @@ router.post('/', requireAdmin, async (req, res) => {
     } = req.body;
 
     const finalSiteId = siteId || null;
-    const finalSupplierId = accountId || supplierId || null;
+    let finalSupplierId = accountId || supplierId || null;
+    const finalParty = (party || partyVendor || req.body.accountName || '').trim();
+
+    // Auto-resolve supplierId by matching party name if not explicitly provided
+    if (!finalSupplierId && finalParty) {
+      const allSuppliers = await db.select().from(suppliers);
+      const matchedSupplier = allSuppliers.find(s => (s.name || '').trim().toLowerCase() === finalParty.toLowerCase());
+      if (matchedSupplier) {
+        finalSupplierId = matchedSupplier.id;
+      }
+    }
 
     if (!finalSiteId && !finalSupplierId) {
       return res.status(400).json({ error: 'Validation Error: Expense must specify either a siteId or an accountId/supplierId.' });
@@ -172,7 +182,6 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const mode = paymentMode || (paymentType === 'cash' ? 'cash' : 'credit');
     const docMeta = attachment || document ? JSON.stringify(attachment || document) : null;
-    const finalParty = (party || partyVendor || req.body.accountName || '').trim();
 
     // Verify entity existence
     if (finalSiteId) {

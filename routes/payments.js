@@ -223,9 +223,11 @@ router.post('/', requireAdmin, async (req, res) => {
         }
 
         const existingPayments = await tx.select().from(payments).where(eq(payments.expenseId, targetExpenseId));
-        const currentPaid = existingPayments
-          .filter(p => p.supplierId === null && (p.paymentContext === 'site_clearance' || !p.paymentContext))
-          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        const allAllocations = await tx.select().from(paymentAllocations).where(eq(paymentAllocations.expenseId, targetExpenseId));
+
+        const directPaid = existingPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        const allocPaid = allAllocations.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+        const currentPaid = directPaid + allocPaid;
 
         const billAmount = Number(targetExpense.amount) || 0;
         const currentPending = Math.max(0, billAmount - currentPaid);
@@ -239,11 +241,12 @@ router.post('/', requireAdmin, async (req, res) => {
 
         const paymentId = req.body.id || `pay-${Date.now()}`;
         const finalSiteId = siteId || targetExpense.siteId;
+        const clearanceSupplierId = targetExpense.supplierId || null;
 
         const [insertedPayment] = await tx.insert(payments).values({
           id: paymentId,
-          paymentContext: 'site_clearance',
-          supplierId: null,
+          paymentContext: clearanceSupplierId ? 'supplier_payment' : 'site_clearance',
+          supplierId: clearanceSupplierId,
           siteId: finalSiteId,
           expenseId: targetExpense.id,
           bankAccountId: method === 'bank' ? finalBankAccountId : null,
@@ -255,6 +258,15 @@ router.post('/', requireAdmin, async (req, res) => {
           isAdvance: false,
           remarks: remarks || `Clearance payment against expense ${targetExpense.id}`
         }).returning();
+
+        if (clearanceSupplierId) {
+          await tx.insert(paymentAllocations).values({
+            id: `alloc-${Date.now()}`,
+            paymentId: insertedPayment.id,
+            expenseId: targetExpense.id,
+            amount: String(numAmount)
+          });
+        }
 
         return insertedPayment;
       });

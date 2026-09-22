@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { sites, expenses, payments, siteDocuments, suppliers } from '../db/schema.js';
+import { sites, expenses, payments, siteDocuments, suppliers, paymentAllocations } from '../db/schema.js';
 import { eq, and, sql, desc, asc } from 'drizzle-orm';
 import { requireAdmin } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
@@ -27,12 +27,18 @@ router.get('/', async (req, res) => {
     const allSites = await db.select().from(sites).orderBy(desc(sites.createdAt));
     const allExpenses = await db.select().from(expenses);
     const allPayments = await db.select().from(payments);
+    const allAllocations = await db.select().from(paymentAllocations);
     const allDocs = await db.select().from(siteDocuments);
 
     const result = allSites.map(site => {
       const siteExps = allExpenses.filter(e => e.siteId === site.id);
-      // Strictly direct Site expense clearances (supplierId IS NULL and expenseId IS NOT NULL)
-      const sitePays = allPayments.filter(p => p.siteId === site.id && p.expenseId !== null && !p.supplierId);
+      const siteExpIdSet = new Set(siteExps.map(e => e.id));
+
+      const sitePays = allPayments.filter(p => {
+        if (p.siteId === site.id && p.expenseId) return true;
+        if (p.expenseId && siteExpIdSet.has(p.expenseId)) return true;
+        return allAllocations.some(a => a.paymentId === p.id && siteExpIdSet.has(a.expenseId));
+      });
       const siteDocs = allDocs.filter(d => d.siteId === site.id);
 
       const totalCost = siteExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -192,9 +198,15 @@ router.get('/:siteId/categories', async (req, res) => {
     if (!site) return res.status(404).json({ error: 'Site not found' });
 
     const siteExps = await db.select().from(expenses).where(eq(expenses.siteId, siteId));
-    const allSitePayments = await db.select().from(payments).where(eq(payments.siteId, siteId));
-    // Strictly direct Site expense clearances
-    const sitePays = allSitePayments.filter(p => p.expenseId !== null && !p.supplierId);
+    const siteExpIdSet = new Set(siteExps.map(e => e.id));
+    const allPayments = await db.select().from(payments);
+    const allAllocations = await db.select().from(paymentAllocations);
+
+    const sitePays = allPayments.filter(p => {
+      if (p.siteId === siteId && p.expenseId) return true;
+      if (p.expenseId && siteExpIdSet.has(p.expenseId)) return true;
+      return allAllocations.some(a => a.paymentId === p.id && siteExpIdSet.has(a.expenseId));
+    });
     const siteDocs = await db.select().from(siteDocuments).where(eq(siteDocuments.siteId, siteId));
 
     const totalSiteCost = siteExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -285,32 +297,31 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
       .orderBy(asc(expenses.date));
 
     const categoryExps = allSiteExps.filter(e => isCategoryMatch(e.category, category));
+    const catExpIdSet = new Set(categoryExps.map(e => e.id));
 
     const allSuppliers = await db.select().from(suppliers);
-    const allSitePayments = await db.select().from(payments).where(eq(payments.siteId, siteId));
-
-    // Filter direct payments for this category's expenses (supplierId IS NULL)
-    const categoryPayments = allSitePayments.filter(p => {
-      if (p.supplierId !== null && p.supplierId !== undefined) return false;
-      if (p.expenseId) {
-        return categoryExps.some(e => e.id === p.expenseId);
-      }
-      return isCategoryMatch(p.category, category);
-    });
+    const allPayments = await db.select().from(payments);
+    const allAllocations = await db.select().from(paymentAllocations);
 
     const expensePaidMap = {};
-    let allocatedTotal = 0;
-    categoryPayments.forEach(p => {
-      if (p.expenseId) {
-        expensePaidMap[p.expenseId] = (expensePaidMap[p.expenseId] || 0) + (Number(p.amount) || 0);
-        allocatedTotal += Number(p.amount) || 0;
-      }
+    let categoryPaidAmount = 0;
+
+    categoryExps.forEach(e => {
+      // Direct payments
+      const directPays = allPayments.filter(p => p.expenseId === e.id);
+      const directPaid = directPays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+      // Allocations
+      const allocs = allAllocations.filter(a => a.expenseId === e.id);
+      const allocPaid = allocs.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+
+      const totalPaidForExp = directPaid + allocPaid;
+      expensePaidMap[e.id] = totalPaidForExp;
+      categoryPaidAmount += totalPaidForExp;
     });
 
     const totalCategoryCost = categoryExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-    const categoryPaidAmount = categoryPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const categoryPendingPayment = Math.max(0, totalCategoryCost - categoryPaidAmount);
-    const unallocatedAmount = Math.max(0, categoryPaidAmount - allocatedTotal);
 
     const enrichedExpenses = categoryExps.map(e => {
       const acc = e.supplierId ? allSuppliers.find(a => a.id === e.supplierId) : null;
@@ -350,18 +361,20 @@ router.get('/:siteId/categories/:category/ledger', async (req, res) => {
       };
     });
 
-    res.json({
-      site: {
-        ...site,
-        startDate: site.startDate ? String(site.startDate).split('T')[0] : null
-      },
-      category,
-      totalCategoryCost,
-      categoryPaidAmount,
-      categoryPendingPayment,
-      unallocatedAmount,
-      expenses: enrichedExpenses
-    });
+      const unallocatedAmount = 0;
+
+      res.json({
+        site: {
+          ...site,
+          startDate: site.startDate ? String(site.startDate).split('T')[0] : null
+        },
+        category,
+        totalCategoryCost,
+        categoryPaidAmount,
+        categoryPendingPayment,
+        unallocatedAmount,
+        expenses: enrichedExpenses
+      });
   } catch (err) {
     console.error('Error in GET /api/sites/:siteId/categories/:category/ledger:', err);
     res.status(500).json({ error: err.message });
