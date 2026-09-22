@@ -210,14 +210,26 @@ router.post('/', requireAdmin, async (req, res) => {
       });
     }
 
-    // Context B: Direct Site Expense Clearance
-    if (!finalSupplierId && targetExpenseId) {
+    // Context B: Direct Site Expense Clearance (site_clearance)
+    const reqContext = (req.body.paymentContext || '').trim().toLowerCase();
+    if (reqContext === 'site_clearance' || (!finalSupplierId && targetExpenseId)) {
+      if (finalSupplierId) {
+        return res.status(400).json({ error: 'Validation Error: Site direct expense clearance cannot have a supplierId.' });
+      }
+      if (!targetExpenseId) {
+        return res.status(400).json({ error: 'Validation Error: Site direct expense clearance requires an expenseId.' });
+      }
+
       const result = await db.transaction(async (tx) => {
         const [targetExpense] = await tx.select().from(expenses).where(eq(expenses.id, targetExpenseId));
         if (!targetExpense) {
           throw new Error(`Validation Error: Target expense '${targetExpenseId}' does not exist.`);
         }
 
+        const finalSiteId = siteId || targetExpense.siteId;
+        if (!finalSiteId) {
+          throw new Error(`Validation Error: Site direct expense clearance requires a siteId.`);
+        }
         if (siteId && siteId !== targetExpense.siteId) {
           throw new Error(`Validation Error: Payment siteId '${siteId}' does not match expense siteId '${targetExpense.siteId}'.`);
         }
@@ -236,17 +248,15 @@ router.post('/', requireAdmin, async (req, res) => {
           throw new Error(`Validation Error: Expense '${targetExpense.billNo || targetExpense.id}' is already fully paid.`);
         }
         if (numAmount > currentPending + 0.01) {
-          throw new Error(`Validation Error: Payment amount (Rs. ${numAmount}) cannot exceed the remaining pending amount (Rs. ${currentPending}).`);
+          throw new Error(`Validation Error: Payment amount (Rs. ${numAmount}) cannot exceed remaining pending amount (Rs. ${currentPending}).`);
         }
 
         const paymentId = req.body.id || `pay-${Date.now()}`;
-        const finalSiteId = siteId || targetExpense.siteId;
-        const clearanceSupplierId = targetExpense.supplierId || null;
 
         const [insertedPayment] = await tx.insert(payments).values({
           id: paymentId,
-          paymentContext: clearanceSupplierId ? 'supplier_payment' : 'site_clearance',
-          supplierId: clearanceSupplierId,
+          paymentContext: 'site_clearance',
+          supplierId: null,
           siteId: finalSiteId,
           expenseId: targetExpense.id,
           bankAccountId: method === 'bank' ? finalBankAccountId : null,
@@ -258,15 +268,6 @@ router.post('/', requireAdmin, async (req, res) => {
           isAdvance: false,
           remarks: remarks || `Clearance payment against expense ${targetExpense.id}`
         }).returning();
-
-        if (clearanceSupplierId) {
-          await tx.insert(paymentAllocations).values({
-            id: `alloc-${Date.now()}`,
-            paymentId: insertedPayment.id,
-            expenseId: targetExpense.id,
-            amount: String(numAmount)
-          });
-        }
 
         return insertedPayment;
       });

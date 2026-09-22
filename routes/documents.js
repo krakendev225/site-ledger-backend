@@ -35,7 +35,7 @@ const upload = multer({
 // GET /api/documents (Read-only for Admin & Manager)
 router.get('/', async (req, res) => {
   try {
-    const { entityType, entityId, category, search } = req.query;
+    const { entityType, entityId, category, search, siteId, propertyId, supplierId, employeeId } = req.query;
 
     const allDocs = await db.select().from(documents).orderBy(desc(documents.dateAdded), desc(documents.createdAt));
     const allSites = await db.select().from(sites);
@@ -45,11 +45,21 @@ router.get('/', async (req, res) => {
     const allSupps = await db.select().from(suppliers);
 
     let filtered = allDocs;
-    if (entityType && entityType !== 'All') {
-      filtered = filtered.filter(d => d.entityType === entityType);
-    }
-    if (entityId) {
-      filtered = filtered.filter(d => d.entityId === entityId);
+    if (siteId) {
+      filtered = filtered.filter(d => d.entityType === 'site' && d.entityId === siteId);
+    } else if (propertyId) {
+      filtered = filtered.filter(d => d.entityType === 'property' && d.entityId === propertyId);
+    } else if (supplierId) {
+      filtered = filtered.filter(d => d.entityType === 'supplier' && d.entityId === supplierId);
+    } else if (employeeId) {
+      filtered = filtered.filter(d => d.entityType === 'employee' && d.entityId === employeeId);
+    } else {
+      if (entityType && entityType !== 'All') {
+        filtered = filtered.filter(d => d.entityType === entityType);
+      }
+      if (entityId) {
+        filtered = filtered.filter(d => d.entityId === entityId);
+      }
     }
     if (category && category !== 'All') {
       filtered = filtered.filter(d => d.category === category);
