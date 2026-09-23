@@ -155,6 +155,7 @@ export const documents = pgTable('documents', {
   mimeType: text('mime_type'),
   fileSize: text('file_size'),
   storagePath: text('storage_path'),
+  fileData: text('file_data'),
   fileAvailable: boolean('file_available').default(true),
   referenceNo: text('reference_no'),
   dateAdded: date('date_added'),

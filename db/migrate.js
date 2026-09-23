@@ -317,6 +317,13 @@ export async function runMigration() {
         ALTER TABLE expenses ADD COLUMN unit_rate NUMERIC(14, 2);
       END IF;
 
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='documents' AND column_name='file_data'
+      ) THEN
+        ALTER TABLE documents ADD COLUMN file_data TEXT;
+      END IF;
+
       IF EXISTS (
         SELECT 1 FROM information_schema.columns 
         WHERE table_name='site_documents' AND column_name='doctype'

@@ -28,6 +28,17 @@ function getPhysicalFilePath(doc) {
     const p3 = path.join(UPLOADS_DIR, doc.fileName);
     if (fs.existsSync(p3)) return p3;
   }
+  if (doc.fileData) {
+    try {
+      const fileNameToUse = doc.storedName || doc.fileName || `doc-${doc.id}.bin`;
+      const restorePath = path.join(UPLOADS_DIR, fileNameToUse);
+      const buffer = Buffer.from(doc.fileData, 'base64');
+      fs.writeFileSync(restorePath, buffer);
+      return restorePath;
+    } catch (e) {
+      console.error('Failed to auto-restore file from DB fileData:', e);
+    }
+  }
   return null;
 }
 
@@ -110,10 +121,12 @@ router.get('/', async (req, res) => {
 
       // Check physical file availability
       const physicalPath = getPhysicalFilePath(d);
-      const available = Boolean(physicalPath);
+      const available = Boolean(physicalPath || d.fileData);
+
+      const { fileData, ...cleanDoc } = d;
 
       return {
-        ...d,
+        ...cleanDoc,
         entityName,
         fileAvailable: available,
         dateAdded: d.dateAdded ? String(d.dateAdded).split('T')[0] : null
@@ -205,6 +218,7 @@ const handleUpload = async (req, res) => {
     let mimeType = 'application/pdf';
     let fileSize = '1.0 MB';
     let docType = reqDocType || 'pdf';
+    let fileBase64 = null;
 
     if (req.file) {
       filePath = req.file.path;
@@ -215,6 +229,13 @@ const handleUpload = async (req, res) => {
       fileSize = `${sizeMb} MB`;
       if (!reqDocType) {
         docType = mimeType.startsWith('image/') ? 'image' : 'pdf';
+      }
+      try {
+        if (filePath && fs.existsSync(filePath)) {
+          fileBase64 = fs.readFileSync(filePath).toString('base64');
+        }
+      } catch (e) {
+        console.error('Failed to encode uploaded file to base64 for DB persistence:', e);
       }
     } else {
       originalName = `${docTitle.trim().replace(/\s+/g, '_')}.pdf`;
@@ -233,7 +254,8 @@ const handleUpload = async (req, res) => {
       mimeType,
       fileSize,
       storagePath: filePath,
-      fileAvailable: Boolean(filePath),
+      fileData: fileBase64,
+      fileAvailable: Boolean(filePath || fileBase64),
       referenceNo: referenceNo ? referenceNo.trim() : '',
       dateAdded: dateAdded || new Date().toISOString().split('T')[0],
       notes: (notes || description || '').trim(),
