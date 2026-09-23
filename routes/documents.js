@@ -15,6 +15,22 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+function getPhysicalFilePath(doc) {
+  if (!doc) return null;
+  if (doc.storedName) {
+    const p1 = path.join(UPLOADS_DIR, doc.storedName);
+    if (fs.existsSync(p1)) return p1;
+  }
+  if (doc.storagePath && fs.existsSync(doc.storagePath)) {
+    return doc.storagePath;
+  }
+  if (doc.fileName) {
+    const p3 = path.join(UPLOADS_DIR, doc.fileName);
+    if (fs.existsSync(p3)) return p3;
+  }
+  return null;
+}
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, UPLOADS_DIR);
@@ -93,10 +109,8 @@ router.get('/', async (req, res) => {
       }
 
       // Check physical file availability
-      let available = Boolean(d.fileAvailable);
-      if (d.storagePath && !fs.existsSync(d.storagePath)) {
-        available = false;
-      }
+      const physicalPath = getPhysicalFilePath(d);
+      const available = Boolean(physicalPath);
 
       return {
         ...d,
@@ -120,7 +134,8 @@ router.get('/:id/view', async (req, res) => {
     const [doc] = await db.select().from(documents).where(eq(documents.id, id));
     if (!doc) return res.status(404).json({ error: 'Document record not found' });
 
-    if (!doc.storagePath || !fs.existsSync(doc.storagePath)) {
+    const physicalPath = getPhysicalFilePath(doc);
+    if (!physicalPath) {
       return res.status(404).json({
         error: 'File unavailable — legacy document record',
         fileAvailable: false
@@ -129,7 +144,7 @@ router.get('/:id/view', async (req, res) => {
 
     res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName || 'document')}"`);
-    fs.createReadStream(doc.storagePath).pipe(res);
+    fs.createReadStream(physicalPath).pipe(res);
   } catch (err) {
     console.error('Error in GET /api/documents/:id/view:', err);
     res.status(500).json({ error: err.message });
@@ -143,14 +158,15 @@ router.get('/:id/download', async (req, res) => {
     const [doc] = await db.select().from(documents).where(eq(documents.id, id));
     if (!doc) return res.status(404).json({ error: 'Document record not found' });
 
-    if (!doc.storagePath || !fs.existsSync(doc.storagePath)) {
+    const physicalPath = getPhysicalFilePath(doc);
+    if (!physicalPath) {
       return res.status(404).json({
         error: 'File unavailable — legacy document record',
         fileAvailable: false
       });
     }
 
-    res.download(doc.storagePath, doc.fileName || doc.storedName || 'document');
+    res.download(physicalPath, doc.fileName || 'document');
   } catch (err) {
     console.error('Error in GET /api/documents/:id/download:', err);
     res.status(500).json({ error: err.message });
