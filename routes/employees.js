@@ -270,4 +270,166 @@ router.post('/:id/salary-periods', requireAdmin, async (req, res) => {
   }
 });
 
+// GET /api/employees/:id/salary-periods
+router.get('/:id/salary-periods', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { year } = req.query;
+
+    const [emp] = await db.select().from(employees).where(eq(employees.id, id));
+    if (!emp) return res.status(404).json({ error: 'Employee not found' });
+
+    let conditions = [eq(employeeSalaryPeriods.employeeId, id)];
+    if (year) {
+      conditions.push(eq(employeeSalaryPeriods.periodYear, Number(year)));
+    }
+
+    const periods = await db
+      .select()
+      .from(employeeSalaryPeriods)
+      .where(and(...conditions))
+      .orderBy(asc(employeeSalaryPeriods.periodMonth));
+
+    const salaryPayments = await db
+      .select()
+      .from(payments)
+      .where(and(eq(payments.employeeId, id), eq(payments.paymentContext, 'employee_salary')));
+
+    const result = periods.map(p => {
+      const pPays = salaryPayments.filter(pay => pay.salaryPeriodId === p.id);
+      const paidAmount = pPays.reduce((sum, pay) => sum + Number(pay.amount || 0), 0);
+      const salaryAmount = Number(p.salaryAmount) || 0;
+      const remainingDue = Math.max(0, salaryAmount - paidAmount);
+
+      return {
+        ...p,
+        salaryAmount,
+        paidAmount,
+        remainingDue,
+        dueDate: String(p.dueDate).split('T')[0],
+        payments: pPays.map(pay => ({
+          ...pay,
+          date: String(pay.date).split('T')[0],
+          amount: Number(pay.amount)
+        }))
+      };
+    });
+
+    res.json(result);
+  } catch (err) {
+    console.error('Error in GET /api/employees/:id/salary-periods:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/employees/:id/salary-periods/generate (Generate 12 months for year)
+router.post('/:id/salary-periods/generate', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { year } = req.body;
+    const reqYear = Number(year) || new Date().getFullYear();
+
+    const [emp] = await db.select().from(employees).where(eq(employees.id, id));
+    if (!emp) return res.status(404).json({ error: 'Employee not found' });
+
+    const existingPeriods = await db
+      .select()
+      .from(employeeSalaryPeriods)
+      .where(and(
+        eq(employeeSalaryPeriods.employeeId, id),
+        eq(employeeSalaryPeriods.periodYear, reqYear)
+      ));
+
+    const existingMonths = new Set(existingPeriods.map(p => p.periodMonth));
+    const createdPeriods = [];
+
+    for (let m = 1; m <= 12; m++) {
+      if (!existingMonths.has(m)) {
+        const dueDate = getClampedDueDate(reqYear, m, emp.salaryDueDay);
+        const periodId = `period-${id}-${reqYear}-${String(m).padStart(2, '0')}`;
+
+        const [created] = await db.insert(employeeSalaryPeriods).values({
+          id: periodId,
+          employeeId: id,
+          periodYear: reqYear,
+          periodMonth: m,
+          salaryAmount: String(emp.monthlySalary),
+          dueDate,
+          status: 'unpaid'
+        }).returning();
+
+        createdPeriods.push(created);
+      }
+    }
+
+    await logAudit({
+      req,
+      action: 'GENERATE_FULL_YEAR_SALARY_PERIODS',
+      entity: 'employee_salary_period',
+      entityId: id,
+      details: { employeeId: id, year: reqYear, generatedCount: createdPeriods.length }
+    });
+
+    const allPeriods = await db
+      .select()
+      .from(employeeSalaryPeriods)
+      .where(and(
+        eq(employeeSalaryPeriods.employeeId, id),
+        eq(employeeSalaryPeriods.periodYear, reqYear)
+      ))
+      .orderBy(asc(employeeSalaryPeriods.periodMonth));
+
+    const salaryPayments = await db
+      .select()
+      .from(payments)
+      .where(and(eq(payments.employeeId, id), eq(payments.paymentContext, 'employee_salary')));
+
+    res.status(201).json(allPeriods.map(p => {
+      const pPays = salaryPayments.filter(pay => pay.salaryPeriodId === p.id);
+      const paidAmount = pPays.reduce((sum, pay) => sum + Number(pay.amount || 0), 0);
+      const salaryAmount = Number(p.salaryAmount) || 0;
+      const remainingDue = Math.max(0, salaryAmount - paidAmount);
+
+      return {
+        ...p,
+        salaryAmount,
+        paidAmount,
+        remainingDue,
+        dueDate: String(p.dueDate).split('T')[0]
+      };
+    }));
+  } catch (err) {
+    console.error('Error in POST /api/employees/:id/salary-periods/generate:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/employees/:id (Deactivate Employee - Admin only)
+router.delete('/:id', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [emp] = await db.select().from(employees).where(eq(employees.id, id));
+    if (!emp) return res.status(404).json({ error: 'Employee not found' });
+
+    const [updated] = await db.update(employees).set({ status: 'inactive' }).where(eq(employees.id, id)).returning();
+
+    await logAudit({
+      req,
+      action: 'DEACTIVATE_EMPLOYEE',
+      entity: 'employee',
+      entityId: id,
+      details: { name: emp.name }
+    });
+
+    res.json({
+      ...updated,
+      monthlySalary: Number(updated.monthlySalary),
+      salaryDueDay: Number(updated.salaryDueDay)
+    });
+  } catch (err) {
+    console.error('Error in DELETE /api/employees/:id:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
