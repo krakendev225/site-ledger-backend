@@ -89,6 +89,31 @@ export const properties = pgTable('properties', {
 });
 
 
+export const supplyProjects = pgTable('supply_projects', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  nameUrdu: text('name_urdu'),
+  code: text('code'),
+  location: text('location'),
+  startDate: date('start_date'),
+  status: text('status').default('active').notNull(),
+  description: text('description'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const supplyItems = pgTable('supply_items', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => supplyProjects.id, { onDelete: 'restrict' }),
+  date: date('date').notNull(),
+  description: text('description').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 2 }),
+  unit: text('unit'),
+  unitRate: numeric('unit_rate', { precision: 14, scale: 2 }),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+  remarks: text('remarks'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
 export const banks = pgTable('banks', {
   id: text('id').primaryKey(),
   bankName: text('bank_name').notNull(),
@@ -99,6 +124,9 @@ export const banks = pgTable('banks', {
   iban: text('iban'),
   status: text('status').default('active'),
   notes: text('notes'),
+  openingBalance: numeric('opening_balance', { precision: 14, scale: 2 }),
+  openingBalanceDate: date('opening_balance_date'),
+  isOpeningLocked: boolean('is_opening_locked').default(false).notNull(),
   createdAt: timestamp('created_at').defaultNow()
 });
 
@@ -125,7 +153,7 @@ export const expenses = pgTable('expenses', {
 
 export const payments = pgTable('payments', {
   id: text('id').primaryKey(),
-  paymentContext: text('payment_context').default('site_clearance').notNull(), // 'site_clearance' | 'supplier_payment' | 'supplier_cash_expense' | 'employee_salary'
+  paymentContext: text('payment_context').default('site_clearance').notNull(), // 'site_clearance' | 'supplier_payment' | 'supplier_cash_expense' | 'employee_salary' | 'supply_receipt'
   supplierId: text('supplier_id').references(() => suppliers.id, { onDelete: 'restrict' }),
   siteId: text('site_id').references(() => sites.id, { onDelete: 'set null' }),
   expenseId: text('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
@@ -133,12 +161,26 @@ export const payments = pgTable('payments', {
   bankAccountId: text('bank_account_id').references(() => banks.id, { onDelete: 'set null' }),
   propertyId: text('property_id').references(() => properties.id, { onDelete: 'set null' }),
   salaryPeriodId: text('salary_period_id').references(() => employeeSalaryPeriods.id, { onDelete: 'set null' }),
+  supplyProjectId: text('supply_project_id').references(() => supplyProjects.id, { onDelete: 'set null' }),
   date: date('date').notNull(),
   amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
   paymentMethod: text('payment_method').notNull(), // 'cash' | 'bank' | 'cheque'
   referenceNo: text('reference_no'),
   category: text('category'),
   isAdvance: boolean('is_advance').default(false),
+  remarks: text('remarks'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+export const bankLedgerEntries = pgTable('bank_ledger_entries', {
+  id: text('id').primaryKey(),
+  bankAccountId: text('bank_account_id').notNull().references(() => banks.id, { onDelete: 'restrict' }),
+  entryType: text('entry_type').notNull(), // 'incoming' | 'outgoing'
+  partyName: text('party_name').notNull(),
+  particulars: text('particulars').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+  date: date('date').notNull(),
+  referenceNo: text('reference_no'),
   remarks: text('remarks'),
   createdAt: timestamp('created_at').defaultNow()
 });

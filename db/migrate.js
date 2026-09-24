@@ -218,6 +218,47 @@ export async function runMigration() {
       created_at TIMESTAMPTZ DEFAULT now()
     );
 
+    -- Step 1: Services & Supply Projects
+    CREATE TABLE IF NOT EXISTS supply_projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      name_urdu TEXT,
+      code TEXT,
+      location TEXT,
+      start_date DATE,
+      status TEXT DEFAULT 'active' NOT NULL CHECK (status IN ('active', 'completed', 'inactive')),
+      description TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    -- Step 2: Services & Supply Items
+    CREATE TABLE IF NOT EXISTS supply_items (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES supply_projects(id) ON DELETE RESTRICT,
+      date DATE NOT NULL,
+      description TEXT NOT NULL,
+      quantity NUMERIC(14, 2),
+      unit TEXT,
+      unit_rate NUMERIC(14, 2),
+      amount NUMERIC(14, 2) NOT NULL CHECK (amount > 0),
+      remarks TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    -- Step 3: Manual Bank Ledger Entries
+    CREATE TABLE IF NOT EXISTS bank_ledger_entries (
+      id TEXT PRIMARY KEY,
+      bank_account_id TEXT NOT NULL REFERENCES banks(id) ON DELETE RESTRICT,
+      entry_type TEXT NOT NULL CHECK (entry_type IN ('incoming', 'outgoing')),
+      party_name TEXT NOT NULL,
+      particulars TEXT NOT NULL,
+      amount NUMERIC(14, 2) NOT NULL CHECK (amount > 0),
+      date DATE NOT NULL,
+      reference_no TEXT,
+      remarks TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
     DO $$ 
     BEGIN
       ALTER TABLE expenses ALTER COLUMN site_id DROP NOT NULL;
@@ -262,6 +303,27 @@ export async function runMigration() {
 
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
+        WHERE table_name='banks' AND column_name='opening_balance'
+      ) THEN
+        ALTER TABLE banks ADD COLUMN opening_balance NUMERIC(14, 2) DEFAULT NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='banks' AND column_name='opening_balance_date'
+      ) THEN
+        ALTER TABLE banks ADD COLUMN opening_balance_date DATE DEFAULT NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='banks' AND column_name='is_opening_locked'
+      ) THEN
+        ALTER TABLE banks ADD COLUMN is_opening_locked BOOLEAN DEFAULT false NOT NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
         WHERE table_name='suppliers' AND column_name='status'
       ) THEN
         ALTER TABLE suppliers ADD COLUMN status TEXT DEFAULT 'active';
@@ -301,6 +363,13 @@ export async function runMigration() {
         WHERE table_name='payments' AND column_name='salary_period_id'
       ) THEN
         ALTER TABLE payments ADD COLUMN salary_period_id TEXT REFERENCES employee_salary_periods(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='payments' AND column_name='supply_project_id'
+      ) THEN
+        ALTER TABLE payments ADD COLUMN supply_project_id TEXT REFERENCES supply_projects(id) ON DELETE SET NULL;
       END IF;
 
       IF NOT EXISTS (
@@ -351,6 +420,34 @@ export async function runMigration() {
     SELECT id, 'site', site_id, title, category, file_name, doc_type, file_size, false, reference_no, date_added, notes, created_at
     FROM site_documents
     ON CONFLICT (id) DO NOTHING;
+
+    -- Aggregation view for Services & Supply Summary
+    CREATE OR REPLACE VIEW v_supply_project_summary AS
+    WITH proj_items AS (
+      SELECT project_id, COALESCE(SUM(amount), 0) AS total_amount
+      FROM supply_items
+      GROUP BY project_id
+    ),
+    proj_receipts AS (
+      SELECT supply_project_id AS project_id, COALESCE(SUM(amount), 0) AS received_amount
+      FROM payments
+      WHERE payment_context = 'supply_receipt' AND supply_project_id IS NOT NULL
+      GROUP BY supply_project_id
+    )
+    SELECT
+      sp.id,
+      COALESCE(i.total_amount, 0) AS total_amount,
+      COALESCE(r.received_amount, 0) AS received_amount,
+      GREATEST(0, COALESCE(i.total_amount, 0) - COALESCE(r.received_amount, 0)) AS pending_receipt
+    FROM supply_projects sp
+    LEFT JOIN proj_items i ON i.project_id = sp.id
+    LEFT JOIN proj_receipts r ON r.project_id = sp.id;
+
+    -- Performance Indexes
+    CREATE INDEX IF NOT EXISTS idx_supply_items_project ON supply_items(project_id);
+    CREATE INDEX IF NOT EXISTS idx_payments_supply_project ON payments(supply_project_id);
+    CREATE INDEX IF NOT EXISTS idx_payments_bank_account ON payments(bank_account_id);
+    CREATE INDEX IF NOT EXISTS idx_bank_ledger_entries_bank ON bank_ledger_entries(bank_account_id);
 
     -- Aggregation views for Site Summary and Supplier Balance
     CREATE OR REPLACE VIEW v_site_summary AS

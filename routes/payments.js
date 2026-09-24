@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { payments, sites, suppliers, expenses, paymentAllocations, employees, employeeSalaryPeriods, banks, properties } from '../db/schema.js';
+import { payments, sites, suppliers, expenses, paymentAllocations, employees, employeeSalaryPeriods, banks, properties, supplyProjects, supplyItems } from '../db/schema.js';
 import { eq, desc, inArray, and } from 'drizzle-orm';
 import { requireAdmin } from '../middleware/auth.js';
 import { logAudit } from '../utils/audit.js';
@@ -10,13 +10,14 @@ const router = express.Router();
 // GET /api/payments (Read-only for both Admin & Manager)
 router.get('/', async (req, res) => {
   try {
-    const { accountId, siteId, paymentMethod, month, from, to } = req.query;
+    const { accountId, siteId, supplyProjectId, paymentMethod, month, from, to } = req.query;
 
     const allPayments = await db.select().from(payments).orderBy(desc(payments.date));
     const allSuppliers = await db.select().from(suppliers);
     const allSites = await db.select().from(sites);
     const allAllocations = await db.select().from(paymentAllocations);
     const allExpenses = await db.select().from(expenses);
+    const allSupplyProjects = await db.select().from(supplyProjects);
 
     let filtered = allPayments;
 
@@ -25,6 +26,9 @@ router.get('/', async (req, res) => {
     }
     if (siteId) {
       filtered = filtered.filter(p => p.siteId === siteId);
+    }
+    if (supplyProjectId) {
+      filtered = filtered.filter(p => p.supplyProjectId === supplyProjectId);
     }
     if (paymentMethod && paymentMethod !== 'All') {
       filtered = filtered.filter(p => p.paymentMethod === paymentMethod);
@@ -42,6 +46,7 @@ router.get('/', async (req, res) => {
     const result = filtered.map(p => {
       const acc = p.supplierId ? allSuppliers.find(a => a.id === p.supplierId) : null;
       const site = allSites.find(s => s.id === p.siteId);
+      const sp = p.supplyProjectId ? allSupplyProjects.find(s => s.id === p.supplyProjectId) : null;
       const exp = p.expenseId ? allExpenses.find(e => e.id === p.expenseId) : null;
       const pAllocations = allAllocations.filter(a => a.paymentId === p.id);
 
@@ -56,7 +61,9 @@ router.get('/', async (req, res) => {
       });
 
       let partyName = 'Direct Clearance';
-      if (acc) {
+      if (sp) {
+        partyName = sp.name;
+      } else if (acc) {
         partyName = acc.name;
       } else if (exp) {
         partyName = exp.party || 'Site Vendor';
@@ -68,8 +75,8 @@ router.get('/', async (req, res) => {
         date: String(p.date).split('T')[0],
         amount: Number(p.amount),
         partyName,
-        partyCategory: acc ? acc.category : (exp ? exp.category : ''),
-        siteName: site ? site.name : '—',
+        partyCategory: acc ? acc.category : (exp ? exp.category : (sp ? 'Services & Supply' : '')),
+        siteName: site ? site.name : (sp ? sp.name : '—'),
         clearedBills
       };
     });
@@ -92,6 +99,8 @@ router.post('/', requireAdmin, async (req, res) => {
       bankAccountId,
       propertyId,
       salaryPeriodId,
+      supplyProjectId,
+      paymentContext,
       date,
       amount,
       paymentMethod,
@@ -136,7 +145,74 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const finalSupplierId = accountId || supplierId || null;
     const finalEmployeeId = employeeId || null;
+    const finalSupplyProjectId = supplyProjectId || null;
+    const reqContext = (paymentContext || '').trim().toLowerCase();
     const targetExpenseId = expenseId || (allocations.length === 1 && !finalSupplierId ? allocations[0].expenseId : null);
+
+    // ================= CONTEXT CLASSIFICATION & STATE MACHINE =================
+    // Context S: Services & Supply Receipt Payment
+    if (reqContext === 'supply_receipt' || finalSupplyProjectId) {
+      if (!finalSupplyProjectId) {
+        return res.status(400).json({ error: 'Validation Error: Services & Supply receipt requires a supplyProjectId.' });
+      }
+      if (finalSupplierId || targetExpenseId || siteId || finalEmployeeId) {
+        return res.status(400).json({ error: 'Validation Error: Supply receipt payment cannot be combined with supplierId, siteId, expenseId, or employeeId.' });
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const [sp] = await tx.select().from(supplyProjects).where(eq(supplyProjects.id, finalSupplyProjectId));
+        if (!sp) {
+          throw new Error(`Validation Error: Supply project '${finalSupplyProjectId}' does not exist.`);
+        }
+
+        const items = await tx.select().from(supplyItems).where(eq(supplyItems.projectId, finalSupplyProjectId));
+        const existingReceipts = await tx.select().from(payments).where(
+          and(eq(payments.supplyProjectId, finalSupplyProjectId), eq(payments.paymentContext, 'supply_receipt'))
+        );
+
+        const totalBilled = items.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+        const totalReceived = existingReceipts.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+        const pendingReceipt = Math.max(0, totalBilled - totalReceived);
+
+        if (pendingReceipt <= 0.01) {
+          throw new Error(`Validation Error: Supply project '${sp.name}' is already fully received.`);
+        }
+        if (numAmount > pendingReceipt + 0.01) {
+          throw new Error(`Validation Error: Receipt amount (Rs. ${numAmount}) exceeds remaining pending receipt (Rs. ${pendingReceipt.toFixed(2)}).`);
+        }
+
+        const paymentId = req.body.id || `pay-${Date.now()}`;
+        const [insertedPayment] = await tx.insert(payments).values({
+          id: paymentId,
+          paymentContext: 'supply_receipt',
+          supplyProjectId: finalSupplyProjectId,
+          bankAccountId: (method === 'bank' || (method === 'cheque' && finalBankAccountId)) ? finalBankAccountId : null,
+          date: date || new Date().toISOString().split('T')[0],
+          amount: String(numAmount),
+          paymentMethod: method,
+          referenceNo: referenceNo || '',
+          category: 'Supply Receipt',
+          remarks: remarks || `Receipt against supply project ${sp.name}`
+        }).returning();
+
+        return insertedPayment;
+      });
+
+      await logAudit({
+        req,
+        action: 'RECORD_SUPPLY_RECEIPT',
+        entity: 'payment',
+        entityId: result.id,
+        details: { supplyProjectId: finalSupplyProjectId, amount: numAmount, method }
+      });
+
+      return res.status(201).json({
+        ...result,
+        accountId: null,
+        date: String(result.date).split('T')[0],
+        amount: Number(result.amount)
+      });
+    }
 
     // ================= CONTEXT CLASSIFICATION & STATE MACHINE =================
     // Context A: Employee Salary Payment
@@ -211,7 +287,6 @@ router.post('/', requireAdmin, async (req, res) => {
     }
 
     // Context B: Direct Site Expense Clearance (site_clearance)
-    const reqContext = (req.body.paymentContext || '').trim().toLowerCase();
     if (reqContext === 'site_clearance' || (!finalSupplierId && targetExpenseId)) {
       if (finalSupplierId) {
         return res.status(400).json({ error: 'Validation Error: Site direct expense clearance cannot have a supplierId.' });

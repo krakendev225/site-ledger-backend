@@ -1,7 +1,7 @@
 import express from 'express';
 import { db } from '../db/index.js';
-import { expenses, payments, sites, suppliers } from '../db/schema.js';
-import { desc } from 'drizzle-orm';
+import { expenses, payments, sites, suppliers, supplyProjects, supplyItems, bankLedgerEntries } from '../db/schema.js';
+import { desc, eq } from 'drizzle-orm';
 
 const router = express.Router();
 
@@ -12,6 +12,9 @@ router.get('/summary', async (req, res) => {
     const allPays = await db.select().from(payments);
     const allSites = await db.select().from(sites);
     const allSuppliers = await db.select().from(suppliers);
+    const allSupplyProjects = await db.select().from(supplyProjects);
+    const allSupplyItems = await db.select().from(supplyItems);
+    const allBankLedger = await db.select().from(bankLedgerEntries);
 
     const totalCost = allExps.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const totalCashExpenses = allExps
@@ -21,7 +24,8 @@ router.get('/summary', async (req, res) => {
       .filter(e => e.paymentMode === 'credit')
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-    const totalPaymentsMade = allPays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const outgoingPayments = allPays.filter(p => p.paymentContext !== 'supply_receipt');
+    const totalPaymentsMade = outgoingPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     
     // Unlinked legacy cash expenses (if any exist without a payment record)
     const paymentExpIds = new Set(allPays.map(p => p.expenseId).filter(Boolean));
@@ -33,6 +37,12 @@ router.get('/summary', async (req, res) => {
     
     // Payments are the single source of truth for actual money movement
     const totalOutflow = totalPaymentsMade + legacyUnlinkedCash;
+
+    // Services & Supply Metrics
+    const totalSupplyBilled = allSupplyItems.reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
+    const supplyReceiptPayments = allPays.filter(p => p.paymentContext === 'supply_receipt');
+    const totalSupplyReceived = supplyReceiptPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const totalPendingReceipt = Math.max(0, totalSupplyBilled - totalSupplyReceived);
 
     const categoryTotals = {};
     allExps.forEach(e => {
@@ -46,7 +56,11 @@ router.get('/summary', async (req, res) => {
       totalPaymentsMade,
       totalBaqaya,
       totalOutflow,
+      totalSupplyBilled,
+      totalSupplyReceived,
+      totalPendingReceipt,
       siteCount: allSites.length,
+      supplyProjectCount: allSupplyProjects.length,
       accountCount: allSuppliers.length,
       expenseCount: allExps.length,
       paymentCount: allPays.length,
@@ -72,6 +86,8 @@ router.get('/rokar', async (req, res) => {
     const allPays = await db.select().from(payments);
     const allSites = await db.select().from(sites);
     const allSuppliers = await db.select().from(suppliers);
+    const allSupplyProjects = await db.select().from(supplyProjects);
+    const allBankLedger = await db.select().from(bankLedgerEntries);
 
     const paymentExpIds = new Set(allPays.map(p => p.expenseId).filter(Boolean));
 
@@ -85,6 +101,7 @@ router.get('/rokar', async (req, res) => {
           id: e.id,
           date: String(e.date).split('T')[0],
           type: 'expense',
+          entryType: 'outgoing',
           method: 'cash',
           amount: Number(e.amount),
           particulars: e.particulars,
@@ -98,10 +115,13 @@ router.get('/rokar', async (req, res) => {
     const paymentItems = allPays.map(p => {
       const acc = p.supplierId ? allSuppliers.find(a => a.id === p.supplierId) : null;
       const site = p.siteId ? allSites.find(s => s.id === p.siteId) : null;
+      const sp = p.supplyProjectId ? allSupplyProjects.find(s => s.id === p.supplyProjectId) : null;
       const exp = p.expenseId ? allExps.find(e => e.id === p.expenseId) : null;
       
+      const isIncoming = p.paymentContext === 'supply_receipt';
       let partyName = "Party Payment";
-      if (acc) partyName = acc.name;
+      if (sp) partyName = sp.name;
+      else if (acc) partyName = acc.name;
       else if (exp) partyName = exp.party || "Site Clearance";
 
       return {
@@ -109,17 +129,32 @@ router.get('/rokar', async (req, res) => {
         id: p.id,
         date: String(p.date).split('T')[0],
         type: 'payment',
+        entryType: isIncoming ? 'incoming' : 'outgoing',
         method: p.paymentMethod,
         amount: Number(p.amount),
-        particulars: p.isAdvance ? "Advance Payment" : (p.remarks || "Clearance Payment"),
+        particulars: isIncoming ? "Supply Receipt" : (p.isAdvance ? "Advance Payment" : (p.remarks || "Clearance Payment")),
         party: partyName,
-        site: site ? site.name : "",
+        site: site ? site.name : (sp ? sp.name : ""),
         refNo: p.referenceNo || `PAY-${p.id.slice(-4)}`,
-        category: p.category || "Site Expense Clearance"
+        category: p.category || (isIncoming ? "Supply Receipt" : "Site Expense Clearance")
       };
     });
 
-    let unified = [...paymentItems, ...legacyCashExpenses];
+    const manualBankItems = allBankLedger.map(m => ({
+      id: m.id,
+      date: String(m.date).split('T')[0],
+      type: 'manual_bank',
+      entryType: m.entryType,
+      method: 'bank',
+      amount: Number(m.amount),
+      particulars: m.particulars,
+      party: m.partyName,
+      site: '',
+      refNo: m.referenceNo || `MAN-${m.id.slice(-4)}`,
+      category: 'Manual Bank Entry'
+    }));
+
+    let unified = [...paymentItems, ...legacyCashExpenses, ...manualBankItems];
 
     if (from) {
       unified = unified.filter(item => item.date >= from);
@@ -132,11 +167,13 @@ router.get('/rokar', async (req, res) => {
     }
 
     unified.sort((a, b) => new Date(b.date) - new Date(a.date));
-    const totalOutflow = unified.reduce((s, i) => s + i.amount, 0);
+    const totalOutflow = unified.filter(i => i.entryType === 'outgoing').reduce((s, i) => s + i.amount, 0);
+    const totalInflow = unified.filter(i => i.entryType === 'incoming').reduce((s, i) => s + i.amount, 0);
 
     res.json({
       items: unified,
-      totalOutflow
+      totalOutflow,
+      totalInflow
     });
   } catch (err) {
     console.error('Error in GET /api/reports/rokar:', err);
@@ -144,5 +181,5 @@ router.get('/rokar', async (req, res) => {
   }
 });
 
-
 export default router;
+
