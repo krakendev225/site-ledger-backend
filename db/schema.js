@@ -187,8 +187,10 @@ export const bankLedgerEntries = pgTable('bank_ledger_entries', {
 
 export const documents = pgTable('documents', {
   id: text('id').primaryKey(),
-  entityType: text('entity_type').notNull(), // 'site' | 'property' | 'employee' | 'bank' | 'supplier'
+  entityType: text('entity_type').notNull(), // 'site' | 'property' | 'employee' | 'bank' | 'supplier' | 'payment' | 'supply_project'
   entityId: text('entity_id').notNull(),
+  expenseId: text('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+  paymentId: text('payment_id').references(() => payments.id, { onDelete: 'set null' }),
   title: text('title').notNull(),
   category: text('category'),
   fileName: text('file_name'),

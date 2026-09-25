@@ -65,6 +65,11 @@ router.get('/:id', async (req, res) => {
     const periods = await db.select().from(employeeSalaryPeriods).where(eq(employeeSalaryPeriods.employeeId, id)).orderBy(desc(employeeSalaryPeriods.periodYear), desc(employeeSalaryPeriods.periodMonth));
     const salaryPayments = await db.select().from(payments).where(and(eq(payments.employeeId, id), eq(payments.paymentContext, 'employee_salary'))).orderBy(desc(payments.date));
 
+    const todayStr = new Date().toISOString().split('T')[0];
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+
     const enrichedPeriods = periods.map(p => {
       const periodPays = salaryPayments.filter(pay => pay.salaryPeriodId === p.id);
       const paidAmount = periodPays.reduce((sum, pay) => sum + Number(pay.amount || 0), 0);
@@ -85,11 +90,68 @@ router.get('/:id', async (req, res) => {
       };
     });
 
+    // Current month payroll object
+    const currentDueDate = getClampedDueDate(currentYear, currentMonth, emp.salaryDueDay);
+    const existingCurrentPeriod = enrichedPeriods.find(p => p.periodYear === currentYear && p.periodMonth === currentMonth);
+
+    let currentPayroll;
+    if (existingCurrentPeriod) {
+      currentPayroll = existingCurrentPeriod;
+    } else {
+      const isDueYet = todayStr >= currentDueDate;
+      const currentSalaryAmt = Number(emp.monthlySalary) || 0;
+      currentPayroll = {
+        id: `period-${id}-${currentYear}-${String(currentMonth).padStart(2, '0')}`,
+        employeeId: id,
+        periodYear: currentYear,
+        periodMonth: currentMonth,
+        salaryAmount: currentSalaryAmt,
+        paidAmount: 0,
+        remainingDue: currentSalaryAmt,
+        dueDate: currentDueDate,
+        status: isDueYet ? 'pending' : 'upcoming',
+        payments: []
+      };
+    }
+
+    // Historical periods (past months before current month)
+    const payrollHistory = enrichedPeriods.filter(p => p.periodYear < currentYear || (p.periodYear === currentYear && p.periodMonth < currentMonth));
+
+    // Future expected payroll obligations (next 6 months - read-only calculation, no DB records)
+    const futurePayroll = [];
+    for (let i = 1; i <= 6; i++) {
+      let fMonth = currentMonth + i;
+      let fYear = currentYear;
+      if (fMonth > 12) {
+        fMonth -= 12;
+        fYear += 1;
+      }
+      const fDueDate = getClampedDueDate(fYear, fMonth, emp.salaryDueDay);
+      futurePayroll.push({
+        periodYear: fYear,
+        periodMonth: fMonth,
+        salaryAmount: Number(emp.monthlySalary) || 0,
+        dueDate: fDueDate,
+        status: 'upcoming'
+      });
+    }
+
+    // Overall metrics calculation
+    const totalPaid = salaryPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const historyPending = payrollHistory.reduce((sum, p) => sum + Number(p.remainingDue || 0), 0);
+    const currentPending = Number(currentPayroll.remainingDue || 0);
+    const totalSalaryDue = historyPending + currentPending;
+
     res.json({
       ...emp,
       monthlySalary: Number(emp.monthlySalary),
       salaryDueDay: Number(emp.salaryDueDay),
       joiningDate: emp.joiningDate ? String(emp.joiningDate).split('T')[0] : null,
+      currentPayroll,
+      payrollHistory,
+      futurePayroll,
+      totalPaid,
+      totalSalaryDue,
       periods: enrichedPeriods,
       paymentHistory: salaryPayments.map(p => ({
         ...p,

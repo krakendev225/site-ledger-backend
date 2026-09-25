@@ -62,7 +62,7 @@ const upload = multer({
 // GET /api/documents (Read-only for Admin & Manager)
 router.get('/', async (req, res) => {
   try {
-    const { entityType, entityId, category, search, siteId, propertyId, supplierId, employeeId } = req.query;
+    const { entityType, entityId, category, search, siteId, propertyId, supplierId, employeeId, expenseId, paymentId } = req.query;
 
     const allDocs = await db.select().from(documents).orderBy(desc(documents.dateAdded), desc(documents.createdAt));
     const allSites = await db.select().from(sites);
@@ -73,21 +73,41 @@ router.get('/', async (req, res) => {
 
     let filtered = allDocs;
     if (siteId) {
-      filtered = filtered.filter(d => d.entityType === 'site' && d.entityId === siteId);
+      filtered = filtered.filter(d => (d.entityType === 'site' && d.entityId === siteId) || d.siteId === siteId);
     } else if (propertyId) {
-      filtered = filtered.filter(d => d.entityType === 'property' && d.entityId === propertyId);
+      filtered = filtered.filter(d => (d.entityType === 'property' && d.entityId === propertyId) || d.propertyId === propertyId);
     } else if (supplierId) {
-      filtered = filtered.filter(d => d.entityType === 'supplier' && d.entityId === supplierId);
+      filtered = filtered.filter(d => (d.entityType === 'supplier' && d.entityId === supplierId) || d.supplierId === supplierId);
     } else if (employeeId) {
-      filtered = filtered.filter(d => d.entityType === 'employee' && d.entityId === employeeId);
+      filtered = filtered.filter(d => (d.entityType === 'employee' && d.entityId === employeeId) || d.employeeId === employeeId);
+    } else if (expenseId) {
+      filtered = filtered.filter(d => d.expenseId === expenseId);
+    } else if (paymentId) {
+      filtered = filtered.filter(d => d.paymentId === paymentId);
     } else {
       if (entityType && entityType !== 'All') {
-        filtered = filtered.filter(d => d.entityType === entityType);
+        const normType = String(entityType).toLowerCase().trim();
+        if (normType === 'site' || normType === 'project sites') {
+          filtered = filtered.filter(d => d.entityType === 'site');
+        } else if (normType === 'supplier' || normType === 'suppliers') {
+          filtered = filtered.filter(d => d.entityType === 'supplier');
+        } else if (normType === 'employee' || normType === 'employees') {
+          filtered = filtered.filter(d => d.entityType === 'employee');
+        } else if (normType === 'property' || normType === 'properties') {
+          filtered = filtered.filter(d => d.entityType === 'property');
+        } else if (normType === 'bank' || normType === 'banks') {
+          filtered = filtered.filter(d => d.entityType === 'bank');
+        } else if (normType === 'payment' || normType === 'payments') {
+          filtered = filtered.filter(d => d.entityType === 'payment' || (d.paymentId && d.entityType !== 'employee'));
+        } else {
+          filtered = filtered.filter(d => d.entityType === normType);
+        }
       }
       if (entityId) {
         filtered = filtered.filter(d => d.entityId === entityId);
       }
     }
+
     if (category && category !== 'All') {
       filtered = filtered.filter(d => d.category === category);
     }
@@ -101,7 +121,7 @@ router.get('/', async (req, res) => {
     }
 
     const result = filtered.map(d => {
-      let entityName = 'Unknown Entity';
+      let entityName = 'General Record';
       if (d.entityType === 'site') {
         const s = allSites.find(x => x.id === d.entityId);
         if (s) entityName = s.name;
@@ -117,6 +137,8 @@ router.get('/', async (req, res) => {
       } else if (d.entityType === 'supplier') {
         const sp = allSupps.find(x => x.id === d.entityId);
         if (sp) entityName = sp.name;
+      } else if (d.entityType === 'payment') {
+        entityName = d.referenceNo ? `Payment #${d.referenceNo}` : `Payment ${d.entityId}`;
       }
 
       // Check physical file availability
@@ -188,7 +210,7 @@ router.get('/:id/download', async (req, res) => {
 
 const handleUpload = async (req, res) => {
   try {
-    const { title, category, docType: reqDocType, referenceNo, dateAdded, notes, description } = req.body;
+    const { title, category, docType: reqDocType, referenceNo, dateAdded, notes, description, expenseId, paymentId } = req.body;
 
     let eType = req.body.entityType || 'general';
     let eId = req.body.entityId || 'erp';
@@ -205,6 +227,9 @@ const handleUpload = async (req, res) => {
     } else if (req.body.employeeId) {
       eType = 'employee';
       eId = req.body.employeeId;
+    } else if (paymentId && eType === 'general') {
+      eType = 'payment';
+      eId = paymentId;
     }
 
     const docTitle = title || (req.file ? req.file.originalname : 'Document');
@@ -218,7 +243,6 @@ const handleUpload = async (req, res) => {
     let mimeType = 'application/pdf';
     let fileSize = '1.0 MB';
     let docType = reqDocType || 'pdf';
-    let fileBase64 = null;
 
     if (req.file) {
       filePath = req.file.path;
@@ -230,13 +254,6 @@ const handleUpload = async (req, res) => {
       if (!reqDocType) {
         docType = mimeType.startsWith('image/') ? 'image' : 'pdf';
       }
-      try {
-        if (filePath && fs.existsSync(filePath)) {
-          fileBase64 = fs.readFileSync(filePath).toString('base64');
-        }
-      } catch (e) {
-        console.error('Failed to encode uploaded file to base64 for DB persistence:', e);
-      }
     } else {
       originalName = `${docTitle.trim().replace(/\s+/g, '_')}.pdf`;
       storedName = originalName;
@@ -246,6 +263,8 @@ const handleUpload = async (req, res) => {
       id: req.body.id || `doc-${Date.now()}`,
       entityType: String(eType).toLowerCase().trim(),
       entityId: String(eId).trim(),
+      expenseId: expenseId || null,
+      paymentId: paymentId || null,
       title: docTitle.trim(),
       category: category || reqDocType || 'General',
       fileName: originalName,
@@ -254,8 +273,8 @@ const handleUpload = async (req, res) => {
       mimeType,
       fileSize,
       storagePath: filePath,
-      fileData: fileBase64,
-      fileAvailable: Boolean(filePath || fileBase64),
+      fileData: null, // Files saved to disk storage volume
+      fileAvailable: Boolean(filePath),
       referenceNo: referenceNo ? referenceNo.trim() : '',
       dateAdded: dateAdded || new Date().toISOString().split('T')[0],
       notes: (notes || description || '').trim(),

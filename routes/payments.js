@@ -220,18 +220,54 @@ router.post('/', requireAdmin, async (req, res) => {
       if (finalSupplierId || targetExpenseId || siteId) {
         return res.status(400).json({ error: 'Validation Error: Employee salary payments cannot be combined with supplierId, siteId, or expenseId.' });
       }
-      if (!salaryPeriodId) {
-        return res.status(400).json({ error: 'Validation Error: Employee salary payment requires a salaryPeriodId.' });
-      }
 
       const result = await db.transaction(async (tx) => {
+        let targetPeriodId = salaryPeriodId;
+
+        if (!targetPeriodId) {
+          const payDate = date ? new Date(date) : new Date();
+          const pYear = payDate.getFullYear();
+          const pMonth = payDate.getMonth() + 1;
+
+          let [existingPeriod] = await tx.select().from(employeeSalaryPeriods).where(
+            and(
+              eq(employeeSalaryPeriods.employeeId, finalEmployeeId),
+              eq(employeeSalaryPeriods.periodYear, pYear),
+              eq(employeeSalaryPeriods.periodMonth, pMonth)
+            )
+          );
+
+          if (!existingPeriod) {
+            const [emp] = await tx.select().from(employees).where(eq(employees.id, finalEmployeeId));
+            if (!emp) throw new Error(`Validation Error: Employee '${finalEmployeeId}' does not exist.`);
+
+            const lastDay = new Date(pYear, pMonth, 0).getDate();
+            const dueDay = Math.min(emp.salaryDueDay || 15, lastDay);
+            const mStr = String(pMonth).padStart(2, '0');
+            const dStr = String(dueDay).padStart(2, '0');
+            const dueDate = `${pYear}-${mStr}-${dStr}`;
+
+            const generatedId = `period-${finalEmployeeId}-${pYear}-${mStr}`;
+            [existingPeriod] = await tx.insert(employeeSalaryPeriods).values({
+              id: generatedId,
+              employeeId: finalEmployeeId,
+              periodYear: pYear,
+              periodMonth: pMonth,
+              salaryAmount: String(emp.monthlySalary),
+              dueDate,
+              status: 'unpaid'
+            }).returning();
+          }
+          targetPeriodId = existingPeriod.id;
+        }
+
         // Find salary period
-        const [period] = await tx.select().from(employeeSalaryPeriods).where(eq(employeeSalaryPeriods.id, salaryPeriodId));
+        const [period] = await tx.select().from(employeeSalaryPeriods).where(eq(employeeSalaryPeriods.id, targetPeriodId));
         if (!period) {
-          throw new Error(`Validation Error: Salary period '${salaryPeriodId}' does not exist.`);
+          throw new Error(`Validation Error: Salary period '${targetPeriodId}' does not exist.`);
         }
         if (period.employeeId !== finalEmployeeId) {
-          throw new Error(`Validation Error: Salary period '${salaryPeriodId}' does not belong to employee '${finalEmployeeId}'.`);
+          throw new Error(`Validation Error: Salary period '${targetPeriodId}' does not belong to employee '${finalEmployeeId}'.`);
         }
 
         // Calculate paid amount against period
@@ -252,7 +288,7 @@ router.post('/', requireAdmin, async (req, res) => {
           id: paymentId,
           paymentContext: 'employee_salary',
           employeeId: finalEmployeeId,
-          salaryPeriodId,
+          salaryPeriodId: targetPeriodId,
           bankAccountId: method === 'bank' ? finalBankAccountId : null,
           date: date || new Date().toISOString().split('T')[0],
           amount: String(numAmount),
@@ -265,7 +301,7 @@ router.post('/', requireAdmin, async (req, res) => {
         // Update period status
         const newTotalPaid = paidSoFar + numAmount;
         const newStatus = newTotalPaid >= periodAmount - 0.01 ? 'paid' : 'partial';
-        await tx.update(employeeSalaryPeriods).set({ status: newStatus }).where(eq(employeeSalaryPeriods.id, salaryPeriodId));
+        await tx.update(employeeSalaryPeriods).set({ status: newStatus }).where(eq(employeeSalaryPeriods.id, targetPeriodId));
 
         return insertedPayment;
       });

@@ -202,6 +202,8 @@ export async function runMigration() {
       id TEXT PRIMARY KEY,
       entity_type TEXT NOT NULL,
       entity_id TEXT NOT NULL,
+      expense_id TEXT REFERENCES expenses(id) ON DELETE SET NULL,
+      payment_id TEXT REFERENCES payments(id) ON DELETE SET NULL,
       title TEXT NOT NULL,
       category TEXT,
       file_name TEXT,
@@ -391,6 +393,20 @@ export async function runMigration() {
         WHERE table_name='documents' AND column_name='file_data'
       ) THEN
         ALTER TABLE documents ADD COLUMN file_data TEXT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='documents' AND column_name='expense_id'
+      ) THEN
+        ALTER TABLE documents ADD COLUMN expense_id TEXT REFERENCES expenses(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name='documents' AND column_name='payment_id'
+      ) THEN
+        ALTER TABLE documents ADD COLUMN payment_id TEXT REFERENCES payments(id) ON DELETE SET NULL;
       END IF;
 
       IF EXISTS (
