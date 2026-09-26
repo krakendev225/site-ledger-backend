@@ -13,7 +13,9 @@ import {
   properties,
   banks,
   documents,
-  paymentAllocations
+  paymentAllocations,
+  ledgerAccounts,
+  ledgerTransactions
 } from '../db/schema.js';
 import { eq, and, gte, lte, desc, asc } from 'drizzle-orm';
 
@@ -807,6 +809,148 @@ router.get('/summary', async (req, res) => {
       meta: { businessName: "Real Estate ERP", currency: "PKR" }
     });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 9. GET /api/reports/ledger-account
+router.get('/ledger-account', async (req, res) => {
+  try {
+    const { accountId, from, to } = req.query;
+
+    const allAccounts = await db.select().from(ledgerAccounts).orderBy(asc(ledgerAccounts.name));
+    const selectedAccount = accountId ? allAccounts.find(a => a.id === accountId) : allAccounts[0];
+
+    if (!selectedAccount) {
+      return res.json({
+        account: null,
+        periodOpeningBalance: 0,
+        periodOpeningBalanceDirection: 'payable',
+        periodTransactions: [],
+        kpis: { totalIn: 0, totalOut: 0, endingBalance: 0, endingBalanceDirection: 'payable' },
+        allAccounts: []
+      });
+    }
+
+    const allTxs = await db.select().from(ledgerTransactions)
+      .where(eq(ledgerTransactions.ledgerAccountId, selectedAccount.id))
+      .orderBy(asc(ledgerTransactions.date), asc(ledgerTransactions.createdAt));
+
+    // Calculate pre-period opening balance
+    const opBal = Number(selectedAccount.openingBalance || 0);
+    const opDir = selectedAccount.openingBalanceDirection || 'payable';
+
+    let preIn = 0;
+    let preOut = 0;
+
+    allTxs.forEach(t => {
+      const tDate = fmtDate(t.date);
+      if (from && tDate < from) {
+        if (t.direction === 'in') preIn += Number(t.amount || 0);
+        if (t.direction === 'out') preOut += Number(t.amount || 0);
+      }
+    });
+
+    // Net pre-period balance starting at date `from`
+    let periodOpBal = 0;
+    let periodOpDir = opDir;
+
+    if (selectedAccount.accountType === 'payable') {
+      const netPayable = (opDir === 'payable' ? opBal : -opBal) + preIn - preOut;
+      if (netPayable >= 0) {
+        periodOpBal = netPayable;
+        periodOpDir = 'payable';
+      } else {
+        periodOpBal = Math.abs(netPayable);
+        periodOpDir = 'receivable';
+      }
+    } else if (selectedAccount.accountType === 'receivable') {
+      const netReceivable = (opDir === 'receivable' ? opBal : -opBal) + preOut - preIn;
+      if (netReceivable >= 0) {
+        periodOpBal = netReceivable;
+        periodOpDir = 'receivable';
+      } else {
+        periodOpBal = Math.abs(netReceivable);
+        periodOpDir = 'payable';
+      }
+    } else {
+      const net = (opDir === 'receivable' ? opBal : -opBal) + preOut - preIn;
+      if (net >= 0) {
+        periodOpBal = net;
+        periodOpDir = 'receivable';
+      } else {
+        periodOpBal = Math.abs(net);
+        periodOpDir = 'payable';
+      }
+    }
+
+    // Filter period transactions
+    let periodTxs = allTxs.filter(t => {
+      const tDate = fmtDate(t.date);
+      if (from && tDate < from) return false;
+      if (to && tDate > to) return false;
+      return true;
+    });
+
+    // Build period transactions with running balance
+    let runningNet = periodOpDir === 'payable' ? periodOpBal : -periodOpBal;
+    let totalIn = 0;
+    let totalOut = 0;
+
+    const txRows = periodTxs.map(t => {
+      const amt = Number(t.amount || 0);
+      if (t.direction === 'in') {
+        totalIn += amt;
+        runningNet += amt;
+      } else {
+        totalOut += amt;
+        runningNet -= amt;
+      }
+
+      const absRunning = Math.abs(runningNet);
+      const isPayable = runningNet >= 0;
+
+      return {
+        id: t.id,
+        date: fmtDate(t.date),
+        particulars: t.particulars,
+        referenceNo: t.referenceNo,
+        remarks: t.remarks,
+        direction: t.direction,
+        amount: amt,
+        paymentIn: t.direction === 'in' ? amt : 0,
+        paymentOut: t.direction === 'out' ? amt : 0,
+        runningBalance: absRunning,
+        receivable: !isPayable ? absRunning : 0,
+        payable: isPayable ? absRunning : 0
+      };
+    });
+
+    const endingBal = Math.abs(runningNet);
+    const endingDir = runningNet >= 0 ? 'payable' : 'receivable';
+
+    res.json({
+      account: {
+        id: selectedAccount.id,
+        name: selectedAccount.name,
+        accountType: selectedAccount.accountType,
+        description: selectedAccount.description,
+        openingBalance: opBal,
+        openingBalanceDirection: opDir
+      },
+      periodOpeningBalance: periodOpBal,
+      periodOpeningBalanceDirection: periodOpDir,
+      periodTransactions: txRows,
+      kpis: {
+        totalIn,
+        totalOut,
+        endingBalance: endingBal,
+        endingBalanceDirection: endingDir
+      },
+      allAccounts: allAccounts.map(a => ({ id: a.id, name: a.name, accountType: a.accountType }))
+    });
+  } catch (err) {
+    console.error('Error in GET /api/reports/ledger-account:', err);
     res.status(500).json({ error: err.message });
   }
 });

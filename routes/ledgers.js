@@ -178,7 +178,7 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Ledger account not found.' });
     }
 
-    const txs = await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.ledgerAccountId, id)).orderBy(desc(ledgerTransactions.date), desc(ledgerTransactions.createdAt));
+    const txs = await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.ledgerAccountId, id)).orderBy(asc(ledgerTransactions.date), asc(ledgerTransactions.createdAt));
     const calc = calculateAccountBalance(acc, txs);
 
     res.json({
@@ -249,7 +249,7 @@ router.get('/:id/transactions', async (req, res) => {
     const { id } = req.params;
     const { from, to } = req.query;
 
-    let txs = await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.ledgerAccountId, id)).orderBy(desc(ledgerTransactions.date), desc(ledgerTransactions.createdAt));
+    let txs = await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.ledgerAccountId, id)).orderBy(asc(ledgerTransactions.date), asc(ledgerTransactions.createdAt));
 
     if (from) txs = txs.filter(t => fmtDate(t.date) >= from);
     if (to) txs = txs.filter(t => fmtDate(t.date) <= to);
@@ -339,7 +339,7 @@ router.get('/all/transactions', async (req, res) => {
   try {
     const { q, accountId, from, to } = req.query;
 
-    const allTxs = await db.select().from(ledgerTransactions).orderBy(desc(ledgerTransactions.date), desc(ledgerTransactions.createdAt));
+    const allTxs = await db.select().from(ledgerTransactions).orderBy(asc(ledgerTransactions.date), asc(ledgerTransactions.createdAt));
     const allAccs = await db.select().from(ledgerAccounts);
 
     const accMap = new Map(allAccs.map(a => [a.id, a]));
