@@ -15,6 +15,7 @@ import propertiesRouter from './routes/properties.js';
 import banksRouter from './routes/banks.js';
 import documentsRouter from './routes/documents.js';
 import supplyProjectsRouter from './routes/supply-projects.js';
+import ledgersRouter from './routes/ledgers.js';
 import resetRouter from './routes/reset.js';
 import { extractUserMiddleware } from './middleware/auth.js';
 import { runMigration } from './db/migrate.js';
@@ -43,6 +44,7 @@ app.use('/api/properties', propertiesRouter);
 app.use('/api/banks', banksRouter);
 app.use('/api/documents', documentsRouter);
 app.use('/api/supply-projects', supplyProjectsRouter);
+app.use('/api/ledgers', ledgersRouter);
 app.use('/api', resetRouter);
 
 // Health check

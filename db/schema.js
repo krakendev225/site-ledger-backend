@@ -230,3 +230,28 @@ export const paymentAllocations = pgTable('payment_allocations', {
   createdAt: timestamp('created_at').defaultNow()
 });
 
+export const ledgerAccounts = pgTable('ledger_accounts', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  accountType: text('account_type').default('general').notNull(), // 'receivable' | 'payable' | 'general'
+  openingBalance: numeric('opening_balance', { precision: 14, scale: 2 }).default('0.00'),
+  openingBalanceDirection: text('opening_balance_direction').default('payable').notNull(), // 'payable' | 'receivable'
+  isActive: boolean('is_active').default(true).notNull(),
+  description: text('description'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow()
+});
+
+export const ledgerTransactions = pgTable('ledger_transactions', {
+  id: text('id').primaryKey(),
+  ledgerAccountId: text('ledger_account_id').notNull().references(() => ledgerAccounts.id, { onDelete: 'restrict' }),
+  date: date('date').notNull(),
+  particulars: text('particulars').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+  direction: text('direction').notNull(), // 'in' (Money Received / Repayment Received) | 'out' (Money Given / Loan Paid)
+  referenceNo: text('reference_no'),
+  remarks: text('remarks'),
+  createdAt: timestamp('created_at').defaultNow()
+});
+
+

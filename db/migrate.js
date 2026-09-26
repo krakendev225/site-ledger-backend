@@ -261,6 +261,37 @@ export async function runMigration() {
       created_at TIMESTAMPTZ DEFAULT now()
     );
 
+    -- Step 4: Standalone Ledger Accounts
+    CREATE TABLE IF NOT EXISTS ledger_accounts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      account_type TEXT NOT NULL DEFAULT 'general' CHECK (account_type IN ('receivable', 'payable', 'general')),
+      opening_balance NUMERIC(14, 2) DEFAULT 0.00,
+      opening_balance_direction TEXT NOT NULL DEFAULT 'payable' CHECK (opening_balance_direction IN ('payable', 'receivable')),
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      description TEXT,
+      created_at TIMESTAMPTZ DEFAULT now(),
+      updated_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    -- Step 5: Standalone Ledger Transactions
+    CREATE TABLE IF NOT EXISTS ledger_transactions (
+      id TEXT PRIMARY KEY,
+      ledger_account_id TEXT NOT NULL REFERENCES ledger_accounts(id) ON DELETE RESTRICT,
+      date DATE NOT NULL,
+      particulars TEXT NOT NULL,
+      amount NUMERIC(14, 2) NOT NULL CHECK (amount > 0),
+      direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+      reference_no TEXT,
+      remarks TEXT,
+      created_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ledger_accounts_name ON ledger_accounts(name);
+    CREATE INDEX IF NOT EXISTS idx_ledger_accounts_active ON ledger_accounts(is_active);
+    CREATE INDEX IF NOT EXISTS idx_ledger_transactions_account ON ledger_transactions(ledger_account_id);
+    CREATE INDEX IF NOT EXISTS idx_ledger_transactions_date ON ledger_transactions(date);
+
     DO $$ 
     BEGIN
       ALTER TABLE expenses ALTER COLUMN site_id DROP NOT NULL;
